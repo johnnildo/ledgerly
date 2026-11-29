@@ -1,0 +1,167 @@
+import { ComboBox, ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Divider, GhostButton, Icon, IconButton, PrimaryButton } from "widgets.slint";
+
+export struct ImportLine {
+    date: string,
+    payee: string,
+    memo: string,
+    amount: string,
+    positive: bool,
+}
+
+// Importing bank files: which account a file belongs to (asked once per bank account), then
+// what it would add.
+export global ImportUi {
+    in-out property <bool> open;
+    // 0: pick the account; 1: the transactions about to be imported; 2: the file could not be read.
+    in property <int> step;
+    // "bank.qfx", with "· 2 of 3" when several files were opened.
+    in property <string> file-name;
+    // What the file says about itself: the bank account, its type, the dates it covers.
+    in property <string> about;
+    in property <[string]> accounts;
+    in-out property <int> account-index;
+    in property <string> summary;
+    in property <string> balance-check;
+    in property <bool> balance-ok;
+    in property <[ImportLine]> lines;
+    in property <string> message;
+    // There is another file after this one.
+    in property <bool> more;
+    callback account-chosen();
+    callback confirm();
+    callback skip();
+    callback pick-files();
+    // Files to import, from the file chooser, the command line or another Ledgerly started
+    // with files.
+    callback files-opened([string]);
+}
+
+export component ImportDialog inherits Rectangle {
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: #00000050;
+
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon { data: Icons.file; width: 20px; height: 20px; color: Theme.accent; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: ImportUi.step == 0 ? "Which account is this file for?" : (ImportUi.step == 2 ? "This file could not be read" : "Import " + ImportUi.file-name);
+                    font-size: Theme.font-lg;
+                    font-weight: 700;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text { text: ImportUi.step == 0 ? ImportUi.file-name + " · " + ImportUi.about : ImportUi.about; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+            }
+            IconButton { icon: Icons.close; clicked => { ImportUi.skip(); } }
+        }
+
+        if ImportUi.message != "": Banner { text: ImportUi.message; warning: ImportUi.step == 2; }
+
+        // ---- The account, asked the first time a bank account is seen ----
+        if ImportUi.step == 0: VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Ledgerly has not seen this bank account or Splitwise group before. Pick the account its transactions belong to; it will be remembered for the next files.";
+                font-size: Theme.font-md;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            ComboBox { model: ImportUi.accounts; current-index <=> ImportUi.account-index; }
+        }
+        if ImportUi.step == 0: Rectangle { vertical-stretch: 1; }
+
+        // ---- What it would add ----
+        if ImportUi.step == 1: VerticalLayout {
+            spacing: 4px;
+            Text { text: ImportUi.summary; font-size: Theme.font-md; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            if ImportUi.balance-check != "": Text {
+                text: ImportUi.balance-check;
+                font-size: Theme.font-sm;
+                color: ImportUi.balance-ok ? Theme.positive : Theme.warning;
+                wrap: word-wrap;
+            }
+        }
+        if ImportUi.step == 1: Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            clip: true;
+            if ImportUi.lines.length == 0: Text {
+                text: "Nothing to import: every transaction in this file is in Ledgerly already.";
+                font-size: Theme.font-md;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if ImportUi.lines.length > 0: ListView {
+                for l in ImportUi.lines: Rectangle {
+                    height: 46px;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        Text { width: 92px; text: l.date; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text { text: l.payee; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                            if l.memo != "": Text { text: l.memo; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                        }
+                        Text {
+                            text: l.amount;
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                            color: l.positive ? Theme.positive : Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+        }
+        if ImportUi.step == 2: Rectangle { vertical-stretch: 1; }
+
+        Divider { }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            GhostButton {
+                text: ImportUi.step == 1 && ImportUi.lines.length == 0 ? (ImportUi.more ? "Next file" : "Close") : (ImportUi.more ? "Skip this file" : "Cancel");
+                min-width: 110px;
+                clicked => { ImportUi.skip(); }
+            }
+            if ImportUi.step == 0: PrimaryButton { text: "Continue"; clicked => { ImportUi.account-chosen(); } }
+            if ImportUi.step == 1 && ImportUi.lines.length > 0: PrimaryButton {
+                text: "Import " + ImportUi.lines.length;
+                clicked => { ImportUi.confirm(); }
+            }
+        }
+    }
+}

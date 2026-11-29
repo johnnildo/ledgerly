@@ -1,0 +1,207 @@
+import { ComboBox, ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, Divider, HeaderCell, Icon, InputField } from "widgets.slint";
+import { Stat, StatTile, Segment } from "budget-page.slint";
+import { BillsUi } from "bills-page.slint";
+
+// kind: 0 an expected movement, 1 a month heading, 2 the balance today.
+export struct FlowRow {
+    kind: int,
+    bill-id: int,
+    date: string,
+    name: string,
+    detail: string,
+    amount: string,
+    positive: bool,
+    // A settle-up, whose amount is an estimate.
+    estimated: bool,
+    // "not seen · due 1 Nov" for a bill that should have been paid already.
+    late: string,
+    balance: string,
+    // The balance after it is below zero or below the minimum.
+    below: bool,
+}
+
+export global CashflowUi {
+    in property <[string]> accounts;
+    in-out property <int> account-index;
+    // Index into the period choices (1, 3 or 6 months).
+    in-out property <int> horizon: 1;
+    in-out property <string> min-balance;
+    in property <string> subtitle;
+    in property <[Stat]> stats;
+    in property <[FlowRow]> rows;
+    in property <string> message;
+    callback account-changed(int);
+    callback horizon-changed(int);
+    callback min-balance-edited(string);
+}
+
+export component CashflowPage inherits VerticalLayout {
+    padding: Theme.page-padding;
+    spacing: 18px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text { text: "Cashflow"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+            Text { text: CashflowUi.subtitle; font-size: Theme.font-md; color: Theme.text-muted; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            ComboBox {
+                width: 220px;
+                model: CashflowUi.accounts;
+                current-index <=> CashflowUi.account-index;
+                selected => { CashflowUi.account-changed(self.current-index); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 34px;
+                width: periods.preferred-width + 6px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                periods := HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { text: "1 month"; active: CashflowUi.horizon == 0; clicked => { CashflowUi.horizon = 0; CashflowUi.horizon-changed(0); } }
+                    Segment { text: "3 months"; active: CashflowUi.horizon == 1; clicked => { CashflowUi.horizon = 1; CashflowUi.horizon-changed(1); } }
+                    Segment { text: "6 months"; active: CashflowUi.horizon == 2; clicked => { CashflowUi.horizon = 2; CashflowUi.horizon-changed(2); } }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            InputField {
+                width: 170px;
+                icon: Icons.bank;
+                placeholder: "Minimum, then Enter";
+                text <=> CashflowUi.min-balance;
+                accepted(text) => { CashflowUi.min-balance-edited(text); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 14px;
+        for s in CashflowUi.stats: StatTile { stat: s; }
+    }
+
+    if CashflowUi.message != "": Banner { text: CashflowUi.message; warning: true; }
+
+    Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 16px;
+                    HeaderCell { width: 110px; text: "DATE"; }
+                    HeaderCell { horizontal-stretch: 1; text: "EXPECTED"; }
+                    HeaderCell { width: 140px; text: "AMOUNT"; align: right; }
+                    HeaderCell { width: 140px; text: "BALANCE AFTER"; align: right; }
+                }
+            }
+            Divider { }
+            ListView {
+                vertical-stretch: 1;
+                for r in CashflowUi.rows: Rectangle {
+                    // A settle-up's breakdown gets two lines.
+                    height: r.kind == 1 ? 34px : (r.estimated ? 72px : 52px);
+                    background: r.kind == 1 ? Theme.surface-alt
+                        : (r.kind == 2 ? Theme.info-soft : (r.below ? Theme.negative.with-alpha(0.08) : (touch.has-hover ? Theme.hover : transparent)));
+                    touch := TouchArea {
+                        enabled: r.kind == 0;
+                        mouse-cursor: pointer;
+                        // The bill behind the line opens in the editor.
+                        clicked => { BillsUi.edit(r.bill-id); }
+                    }
+                    if r.kind == 1: HorizontalLayout {
+                        padding-left: 20px;
+                        Text { text: r.name; font-size: Theme.font-md; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    }
+                    if r.kind != 1: HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 16px;
+                        Text { width: 110px; text: r.date; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text { text: r.name; font-size: Theme.font-md; font-weight: r.kind == 2 ? 700 : 600; color: Theme.text; overflow: elide; }
+                                if r.late != "": Rectangle {
+                                    width: late-label.preferred-width + 14px;
+                                    height: 18px;
+                                    border-radius: 9px;
+                                    background: Theme.warning-soft;
+                                    late-label := Text {
+                                        text: r.late;
+                                        font-size: Theme.font-xs;
+                                        font-weight: 600;
+                                        color: Theme.warning;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if r.detail != "": Text {
+                                text: r.detail;
+                                font-size: Theme.font-xs;
+                                color: Theme.text-faint;
+                                wrap: r.estimated ? TextWrap.word-wrap : TextWrap.no-wrap;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            width: 140px;
+                            text: r.amount;
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                            font-italic: r.estimated;
+                            color: r.positive ? Theme.positive : Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            width: 140px;
+                            text: r.balance;
+                            font-size: Theme.font-md;
+                            font-weight: 700;
+                            color: r.below ? Theme.negative : Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 20px;
+                Text {
+                    text: "Unpaid bills on this account in date order; late ones count today. ≈ marks an estimate: a settle-up (the shared account's balance, its bills still to come, the shared categories' usual spending) or a card statement that has not closed yet (charges so far, the card's bills, usual spending). A closed statement is exact. Click a line to edit its bill.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

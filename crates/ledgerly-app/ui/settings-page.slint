@@ -1,0 +1,292 @@
+import { AboutSlint, ComboBox, ListView, Switch } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, Divider, GhostButton, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+
+// A Splitwise group and the account its expenses go to.
+export struct GroupRow {
+    id: int,
+    name: string,
+    // "with Alex".
+    members: string,
+    import: bool,
+    // Index into SettingsUi.accounts; 0 is "New account: <group's first member>".
+    account-index: int,
+}
+
+export global SettingsUi {
+    // "A key is saved in the keyring" or "No key yet".
+    in property <string> key-status;
+    in-out property <string> key;
+    in-out property <string> since;
+    // What settle-ups are called in Ledgerly: you paid them, they paid you.
+    in-out property <string> pay-sent;
+    in-out property <string> pay-received;
+    in property <[GroupRow]> groups;
+    in property <[string]> accounts;
+    in property <string> message;
+    in property <bool> message-warning;
+    // Something changed since the last save: the Save button is live.
+    in property <bool> dirty;
+    callback since-edited();
+    callback save-key(string);
+    callback connect();
+    callback group-toggled(int);
+    callback group-account(int, int);
+    callback save();
+}
+
+// Splitting one transaction with a Splitwise group.
+export global SplitUi {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <[string]> groups;
+    in-out property <int> group-index;
+    in-out property <string> their-share;
+    in-out property <string> description;
+    // The expense's date in Splitwise, YYYY-MM-DD; today unless changed.
+    in-out property <string> date;
+    // What the share comes to: "$40.00 of $100.00 (40%)".
+    in property <string> share-hint;
+    in property <bool> share-ok: true;
+    callback share-edited(string);
+    in property <string> message;
+    callback create();
+}
+
+export component SettingsPage inherits VerticalLayout {
+    padding: Theme.page-padding;
+    spacing: 18px;
+
+    VerticalLayout {
+        spacing: 4px;
+        Text { text: "Settings"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+        Text { text: "Connections to other services. Secrets stay in the desktop keyring."; font-size: Theme.font-md; color: Theme.text-muted; }
+    }
+
+    if SettingsUi.message != "": Banner { text: SettingsUi.message; warning: SettingsUi.message-warning; }
+
+    Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            Text { text: "Splitwise"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+            Text {
+                text: "Each group you import becomes an account whose balance is what the group says is owed either way. The Register gets a Splitwise button to import them, and right-clicking a transaction splits it with a group. Get an API key under \"Your apps\" on secure.splitwise.com.";
+                font-size: Theme.font-sm;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text { text: "API KEY · " + SettingsUi.key-status; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    InputField {
+                        text <=> SettingsUi.key;
+                        password: true;
+                        placeholder: "Paste a new key to replace the saved one";
+                        accepted(text) => { SettingsUi.save-key(text); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    GhostButton { text: "Save key"; height: 36px; clicked => { SettingsUi.save-key(SettingsUi.key); } }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    PrimaryButton { text: "Load groups"; clicked => { SettingsUi.connect(); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "IMPORT EXPENSES FROM"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    InputField { width: 160px; text <=> SettingsUi.since; placeholder: "All of history"; edited(t) => { SettingsUi.since-edited(); } }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "A date, as 2025-01-31, leaves older expenses alone: useful when they are in Ledgerly some other way. Empty imports everything.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                    vertical-alignment: bottom;
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "A PAYMENT YOU MAKE IS CALLED"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    InputField { width: 220px; text <=> SettingsUi.pay-sent; placeholder: "Payment sent"; edited(t) => { SettingsUi.since-edited(); } }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "A PAYMENT YOU RECEIVE IS CALLED"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    InputField { width: 220px; text <=> SettingsUi.pay-received; placeholder: "Payment received"; edited(t) => { SettingsUi.since-edited(); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Divider { }
+            Text { text: "GROUPS"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            if SettingsUi.groups.length == 0: Text {
+                text: "Save the key, then Load groups.";
+                font-size: Theme.font-md;
+                color: Theme.text-faint;
+            }
+            ListView {
+                vertical-stretch: 1;
+                for g[i] in SettingsUi.groups: Rectangle {
+                    height: 52px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Switch { checked: g.import; toggled => { SettingsUi.group-toggled(i); } }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: g.name; font-size: Theme.font-md; font-weight: 600; color: g.import ? Theme.text : Theme.text-muted; overflow: elide; }
+                            Text { text: g.members; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ComboBox {
+                                width: 240px;
+                                enabled: g.import;
+                                model: SettingsUi.accounts;
+                                current-index: g.account-index;
+                                selected => { SettingsUi.group-account(i, self.current-index); }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                PrimaryButton {
+                    text: SettingsUi.dirty ? "Save changes" : "Saved";
+                    icon: SettingsUi.dirty ? "" : Icons.check;
+                    enabled: SettingsUi.dirty;
+                    clicked => { SettingsUi.save(); }
+                }
+            }
+        }
+    }
+
+    Card {
+        HorizontalLayout {
+            padding: 20px;
+            spacing: 20px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+                Text { text: "About Ledgerly"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                Text {
+                    text: "Free software under the MIT licence. Built with Slint; the Inter typeface (SIL Open Font License) and a Feather icon (MIT) are included. See THIRD-PARTY-NOTICES.md.";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+            AboutSlint { }
+        }
+    }
+}
+
+export component SplitDialog inherits Rectangle {
+    border-radius: Theme.radius;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: #00000050;
+
+    public function focus-panel() {
+        share.focus-input();
+    }
+
+    TouchArea { }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { text: SplitUi.title; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; overflow: elide; }
+                Text { text: SplitUi.subtitle; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+            }
+            IconButton { icon: Icons.close; clicked => { SplitUi.open = false; } }
+        }
+        if SplitUi.message != "": Banner { text: SplitUi.message; warning: true; }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Text { text: "GROUP"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                ComboBox { model: SplitUi.groups; current-index <=> SplitUi.group-index; }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "DATE IN SPLITWISE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                InputField { width: 150px; text <=> SplitUi.date; placeholder: "YYYY-MM-DD"; accepted(text) => { SplitUi.create(); } }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            InputField { text <=> SplitUi.description; }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "THEY OWE · AN AMOUNT OR A PERCENTAGE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            HorizontalLayout {
+                spacing: 8px;
+                share := InputField {
+                    width: 150px;
+                    text <=> SplitUi.their-share;
+                    edited(t) => { SplitUi.share-edited(t); }
+                    accepted(t) => { SplitUi.create(); }
+                }
+                GhostButton { text: "Half"; height: 36px; clicked => { SplitUi.their-share = "50%"; SplitUi.share-edited("50%"); } }
+                GhostButton { text: "All"; height: 36px; clicked => { SplitUi.their-share = "100%"; SplitUi.share-edited("100%"); } }
+                Text {
+                    horizontal-stretch: 1;
+                    text: SplitUi.share-hint;
+                    font-size: Theme.font-sm;
+                    color: SplitUi.share-ok ? Theme.text-muted : Theme.warning;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        Text {
+            text: "You paid it all; they owe the amount above. The date starts as today, so the expense shows at the top of their list. Ledgerly keeps it linked to this transaction.";
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            GhostButton { text: "Cancel"; clicked => { SplitUi.open = false; } }
+            PrimaryButton { text: "Add to Splitwise"; clicked => { SplitUi.create(); } }
+        }
+    }
+}

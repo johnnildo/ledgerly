@@ -1,0 +1,427 @@
+import { Theme, Icons } from "theme.slint";
+
+export component Icon inherits Path {
+    in property <string> data;
+    in property <color> color: Theme.text-muted;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: root.data;
+    stroke: root.color;
+    stroke-width: 2px;
+    fill: transparent;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active;
+    // A small amber count at the right ("3"), e.g. things that need attention.
+    in property <string> badge;
+    callback clicked;
+    callback badge-clicked;
+
+    height: 36px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { data: root.icon; color: root.active ? Theme.accent : Theme.text-muted; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            font-size: Theme.font-md;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+        }
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: max(20px, badge-text.preferred-width + 12px);
+                height: 20px;
+                border-radius: 10px;
+                background: badge-touch.has-hover ? Theme.warning.with-alpha(0.3) : Theme.warning-soft;
+                badge-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.badge-clicked(); }
+                }
+                badge-text := Text {
+                    text: root.badge;
+                    font-size: Theme.font-xs;
+                    font-weight: 700;
+                    color: Theme.warning;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component StatCard inherits Card {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    in property <string> note;
+
+    min-width: 150px;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            letter-spacing: 0.6px;
+            color: Theme.text-muted;
+        }
+        Text {
+            text: root.value;
+            font-size: Theme.font-stat;
+            font-weight: 650;
+            color: root.value-color;
+            overflow: elide;
+        }
+        if root.note != "": Text {
+            text: root.note;
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+        }
+    }
+}
+
+// A flat text input with an optional leading icon and a placeholder.
+export component InputField inherits Rectangle {
+    in property <string> placeholder;
+    // Shows dots instead of the text (keys, passwords).
+    in property <bool> password;
+    in property <string> icon;
+    // Shown before the text, such as "$".
+    in property <string> prefix;
+    in-out property <string> text <=> input.text;
+    callback edited(string);
+    callback accepted(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    height: 36px;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface-alt;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : (touch.has-hover ? Theme.text-faint : Theme.border);
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { data: root.icon; color: Theme.text-faint; width: 15px; height: 15px; }
+        }
+        if root.prefix != "": Text {
+            text: root.prefix;
+            font-size: Theme.font-md;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 40px;
+            preferred-width: 120px;
+            clip: true;
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                vertical-alignment: center;
+                font-size: Theme.font-md;
+                color: Theme.text;
+                selection-background-color: Theme.accent-soft;
+                selection-foreground-color: Theme.text;
+                single-line: true;
+                input-type: root.password ? InputType.password : InputType.text;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            if input.text == "": Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                font-size: Theme.font-md;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+            }
+        }
+        // Clears the box (and whatever it filters).
+        if input.text != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: clear-touch.has-hover ? Theme.border : transparent;
+                clear-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        input.text = "";
+                        root.edited("");
+                        input.focus();
+                    }
+                }
+                Icon {
+                    x: 4px;
+                    y: 4px;
+                    width: 12px;
+                    height: 12px;
+                    data: Icons.close;
+                    color: clear-touch.has-hover ? Theme.text : Theme.text-faint;
+                }
+            }
+        }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 36px;
+    min-width: 88px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.surface-alt : (touch.pressed ? Theme.accent-hover.darker(0.1) : (touch.has-hover ? Theme.accent-hover : Theme.accent));
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { data: root.icon; color: root.enabled ? Theme.on-accent : Theme.text-muted; width: 14px; height: 14px; }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.font-md;
+            font-weight: 600;
+            color: root.enabled ? Theme.on-accent : Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A square button showing only an icon.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> danger;
+    callback clicked;
+
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: touch.pressed ? Theme.surface-alt : (touch.has-hover ? Theme.hover : transparent);
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        data: root.icon;
+        color: touch.has-hover ? (root.danger ? Theme.negative : Theme.text) : Theme.text-muted;
+    }
+}
+
+export component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 30px;
+    min-width: 84px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: touch.pressed ? Theme.surface-alt : (touch.has-hover ? Theme.hover : transparent);
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.text;
+        font-size: Theme.font-sm;
+        font-weight: 550;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A transaction's category as a pill: "Bills › Life Insurance", parent muted. An empty name
+// reads "Uncategorised"; `active` adds a chevron to show that clicking changes it.
+export component CategoryChip inherits Rectangle {
+    in property <string> parent;
+    in property <string> name;
+    in property <bool> archived;
+    in property <bool> active;
+    // Shows an × while active that takes the category away.
+    in property <bool> clearable;
+    // The pointer is on the ×: the chip should stay active.
+    out property <bool> clear-hover: clear-touch.has-hover;
+    callback cleared();
+
+    property <bool> empty: root.name == "";
+
+    height: 26px;
+    width: min(layout.preferred-width, self.max-width);
+    border-radius: 13px;
+    background: root.empty ? transparent : (root.active ? Theme.accent-soft : Theme.surface-alt);
+    border-width: root.empty ? 1px : 0px;
+    border-color: root.active ? Theme.accent : Theme.border;
+
+    layout := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: root.active ? 6px : 10px;
+        spacing: 4px;
+        // When space runs out only the category name is shortened.
+        if root.parent != "": Text {
+            min-width: self.preferred-width;
+            text: root.parent + " ›";
+            font-size: Theme.font-sm;
+            color: Theme.text-faint;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.empty ? "Uncategorised" : root.name;
+            font-size: Theme.font-sm;
+            font-weight: root.empty ? 400 : 550;
+            font-italic: root.archived;
+            color: root.empty || root.archived ? Theme.text-faint : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.archived: Text {
+            min-width: self.preferred-width;
+            text: "· archived";
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            vertical-alignment: center;
+        }
+        if root.active: VerticalLayout {
+            alignment: center;
+            Icon { data: Icons.chevron-down; color: Theme.accent; width: 14px; height: 14px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: root.clearable && root.active ? 18px : 0px;
+            Rectangle {
+                width: parent.width;
+                height: 18px;
+                border-radius: 9px;
+                visible: root.clearable && root.active;
+                background: clear-touch.has-hover ? Theme.border : transparent;
+                clear-touch := TouchArea {
+                    enabled: root.clearable && root.active;
+                    mouse-cursor: pointer;
+                    clicked => { root.cleared(); }
+                }
+                Icon {
+                    x: 4px;
+                    y: 4px;
+                    width: 10px;
+                    height: 10px;
+                    data: Icons.close;
+                    color: clear-touch.has-hover ? Theme.text : Theme.text-faint;
+                }
+            }
+        }
+    }
+}
+
+export component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <int> column: -1;
+    in property <int> sort-column;
+    in property <bool> sort-ascending;
+    in property <TextHorizontalAlignment> align: left;
+    callback clicked(int);
+
+    touch := TouchArea {
+        enabled: root.column >= 0;
+        mouse-cursor: root.column >= 0 ? pointer : default;
+        clicked => { root.clicked(root.column); }
+    }
+    Text {
+        width: 100%;
+        text: root.text + (root.column >= 0 && root.sort-column == root.column ? (root.sort-ascending ? "  ↑" : "  ↓") : "");
+        font-size: Theme.font-xs;
+        font-weight: 600;
+        letter-spacing: 0.6px;
+        color: root.column >= 0 && root.sort-column == root.column ? Theme.text : (touch.has-hover ? Theme.text : Theme.text-muted);
+        horizontal-alignment: root.align;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component Banner inherits Rectangle {
+    in property <string> text;
+    in property <bool> warning;
+
+    border-radius: Theme.radius-sm;
+    background: root.warning ? Theme.warning-soft : Theme.info-soft;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            font-size: Theme.font-md;
+            color: root.warning ? Theme.warning : Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        @children
+    }
+}

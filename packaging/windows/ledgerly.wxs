@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Windows installer, built on Linux by build-msi.sh with wixl (msitools). It installs for
+     the current user only (no administrator prompt) into %LOCALAPPDATA%\Programs\Ledgerly, adds a
+     Start menu shortcut, and offers Ledgerly for bank files (.ofx, .qfx, .qbo). The UpgradeCode
+     never changes: a newer installer replaces the older version. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Ledgerly" Language="1033" Version="$(var.Version)" Manufacturer="João Milasch"
+           UpgradeCode="1ab88a1f-6d79-4448-a731-1e4d5e889005">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="Ledgerly, personal finance" Manufacturer="João Milasch" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Ledgerly is already installed." />
+    <Media Id="1" Cabinet="ledgerly.cab" EmbedCab="yes" />
+
+    <Icon Id="ledgerly.ico" SourceFile="$(var.SourceDir)/ledgerly.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ledgerly.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://slint.dev" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="Ledgerly">
+            <Component Id="Program" Guid="9dbbf2be-a7c6-45bb-a413-b0b0a97f87e4">
+              <RegistryValue Root="HKCU" Key="Software\Ledgerly" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+              <File Id="LedgerlyApp" Name="ledgerly-app.exe" Source="$(var.SourceDir)/ledgerly-app.exe" />
+              <File Id="LedgerlyCli" Name="ledgerly.exe" Source="$(var.SourceDir)/ledgerly.exe" />
+              <File Id="Licence" Name="LICENSE.txt" Source="$(var.SourceDir)/LICENSE.txt" />
+              <File Id="Notices" Name="THIRD-PARTY-NOTICES.md" Source="$(var.SourceDir)/THIRD-PARTY-NOTICES.md" />
+              <File Id="InterLicence" Name="Inter-OFL.txt" Source="$(var.SourceDir)/Inter-OFL.txt" />
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+            </Component>
+            <!-- Bank files open in Ledgerly, with the statement icon (index 1 in the .exe). -->
+            <Component Id="BankFiles" Guid="dd3b3ee4-5d4c-45f3-8937-2d73b26fa918">
+              <RegistryValue Root="HKCU" Key="Software\Classes\Ledgerly.BankFile" Type="string" Value="Bank statement" KeyPath="yes" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\Ledgerly.BankFile\DefaultIcon" Type="string" Value="&quot;[INSTALLDIR]ledgerly-app.exe&quot;,1" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\Ledgerly.BankFile\shell\open\command" Type="string" Value="&quot;[INSTALLDIR]ledgerly-app.exe&quot; &quot;%1&quot;" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.ofx" Type="string" Value="Ledgerly.BankFile" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.qfx" Type="string" Value="Ledgerly.BankFile" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.qbo" Type="string" Value="Ledgerly.BankFile" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.ofx\OpenWithProgids" Name="Ledgerly.BankFile" Type="string" Value="" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.qfx\OpenWithProgids" Name="Ledgerly.BankFile" Type="string" Value="" />
+              <RegistryValue Root="HKCU" Key="Software\Classes\.qbo\OpenWithProgids" Name="Ledgerly.BankFile" Type="string" Value="" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="0831920f-1280-4e0b-9def-a55585ae5873">
+          <Shortcut Id="LedgerlyShortcut" Name="Ledgerly" Description="Personal finance" Target="[INSTALLDIR]ledgerly-app.exe"
+                    WorkingDirectory="INSTALLDIR" Icon="ledgerly.ico" />
+          <RegistryValue Root="HKCU" Key="Software\Ledgerly" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Ledgerly" Title="Ledgerly" Level="1">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="BankFiles" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,60 @@
+# Ledgerly, built from this checkout's latest commit (uncommitted changes are not packaged).
+#   cd packaging/arch && makepkg -si      # build and install or update
+#   pacman -R ledgerly                    # remove (the data in ~/.local/share/ledgerly stays)
+pkgname=ledgerly
+pkgver=0.2.0.r11.g79e3adc
+pkgrel=1
+pkgdesc='Personal finance: register, budget, bills and cash flow'
+arch=('x86_64')
+license=('MIT')
+depends=(
+  'fontconfig' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
+  # Loaded at run time by the window system layer, so not visible to ldd.
+  'libxkbcommon' 'wayland' 'libglvnd'
+  # Opening attachments with their default app goes through the desktop portal.
+  'xdg-desktop-portal'
+)
+optdepends=('libx11: running under X11' 'libxcursor: running under X11' 'libxi: running under X11')
+makedepends=('cargo' 'git')
+# makepkg's LTO compiles the bundled SQLite to GCC bitcode, which the Rust linker cannot read.
+options=('!lto' '!debug')
+source=("$pkgname::git+file://$(cd "$startdir/../.." && pwd)")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  printf '0.2.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname"
+  local assets=crates/ledgerly-app/assets
+  install -Dm755 target/release/ledgerly-app "$pkgdir/usr/bin/ledgerly-app"
+  install -Dm755 target/release/ledgerly "$pkgdir/usr/bin/ledgerly"
+  sed 's|@EXEC@|/usr/bin/ledgerly-app|' "$assets/ledgerly.desktop" | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/ledgerly.desktop"
+  install -Dm644 "$assets/ledgerly.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/ledgerly.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$assets/ledgerly-bank-files.xml" "$pkgdir/usr/share/mime/packages/ledgerly-bank-files.xml"
+  # File managers look up a file's icon by its MIME type's name.
+  for mime in application-x-ofx application-vnd.intu.qfx; do
+    install -Dm644 "$assets/ledgerly-bank-file.svg" "$pkgdir/usr/share/icons/hicolor/scalable/mimetypes/$mime.svg"
+  done
+}

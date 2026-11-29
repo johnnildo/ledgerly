@@ -1,0 +1,309 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Divider, GhostButton, Icon, IconButton, PrimaryButton } from "widgets.slint";
+
+// One attached file as the panel lists it.
+export struct AttRow {
+    id: int,
+    name: string,
+    // "PDF · 1.2 MB · added 18 Nov 2026"
+    detail: string,
+    // Short type label for the icon tile: "PDF", "JPG", "EML".
+    kind: string,
+    has-thumb: bool,
+    thumb: image,
+}
+
+// What the preview area shows. `mode` is "image", "text", "none" (no preview for this type) or
+// "missing" (the file is not in the attachments folder).
+export struct Preview {
+    id: int,
+    name: string,
+    detail: string,
+    mode: string,
+    picture: image,
+    text: string,
+}
+
+// Small square tile: a thumbnail, or a file icon with the type under it.
+export component FileTile inherits Rectangle {
+    in property <string> kind;
+    in property <bool> has-thumb;
+    in property <image> thumb;
+    in property <length> size: 46px;
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-sm;
+    background: Theme.surface-alt;
+    clip: true;
+    if root.has-thumb: Image {
+        width: 100%;
+        height: 100%;
+        source: root.thumb;
+        image-fit: cover;
+    }
+    if !root.has-thumb: VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: center;
+            Icon { data: Icons.file; width: 18px; height: 18px; color: Theme.text-muted; }
+        }
+        Text { text: root.kind; font-size: 9px; font-weight: 700; color: Theme.text-muted; horizontal-alignment: center; }
+    }
+}
+
+// The large preview with the file's name and an Open button.
+export component PreviewPane inherits Rectangle {
+    in property <Preview> preview;
+    callback open();
+
+    border-radius: Theme.radius;
+    background: Theme.surface-alt;
+    clip: true;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.preview.name; font-size: Theme.font-md; font-weight: 600; color: Theme.text; overflow: elide; }
+                Text { text: root.preview.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                GhostButton { text: "Open"; clicked => { root.open(); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-sm;
+            background: Theme.dark ? #0b0d11 : #ffffff;
+            clip: true;
+            if root.preview.mode == "image": Image {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: parent.height - 16px;
+                source: root.preview.picture;
+                image-fit: contain;
+            }
+            if root.preview.mode == "text": Text {
+                x: 12px;
+                y: 10px;
+                width: parent.width - 24px;
+                height: parent.height - 20px;
+                text: root.preview.text;
+                font-size: Theme.font-sm;
+                color: Theme.text;
+                wrap: word-wrap;
+                vertical-alignment: top;
+            }
+            if root.preview.mode == "none" || root.preview.mode == "missing": VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { data: Icons.file; width: 30px; height: 30px; color: Theme.text-faint; }
+                }
+                Text {
+                    text: root.preview.mode == "missing" ? "The file is not in the attachments folder." : "No preview for this kind of file.";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Side panel for one transaction: preview on top, its files below. Rust owns the list and the
+// preview; this draws them and reports clicks. Delete asks for a second click.
+export component AttachmentsPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <[AttRow]> rows;
+    in property <Preview> preview;
+    in property <string> message;
+    callback close();
+    callback add();
+    callback paste();
+    callback select(int);
+    callback open-file(int);
+    callback delete(int);
+
+    property <int> confirm-id: -1;
+
+    public function focus-panel() {
+        keys.focus();
+    }
+
+    background: Theme.surface;
+    drop-shadow-blur: 30px;
+    drop-shadow-color: #00000060;
+    Rectangle {
+        x: 0;
+        width: 1px;
+        background: Theme.border;
+    }
+
+    // Keeps clicks inside the panel from reaching the backdrop.
+    TouchArea { }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "v" || event.text == "V") {
+                root.paste();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 20px;
+                padding-bottom: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text { text: "Attachments"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                    Text { text: root.title; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                    Text { text: root.subtitle; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    IconButton { icon: Icons.close; clicked => { root.close(); } }
+                }
+            }
+            Divider { }
+
+            if root.rows.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                padding: 32px;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { data: Icons.paperclip; width: 28px; height: 28px; color: Theme.text-faint; }
+                }
+                Text { text: "No attachments yet"; font-size: Theme.font-md; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
+                Text {
+                    text: "Copy a receipt or a screenshot and press Ctrl+V, or use Add files. Files are copied into Ledgerly's attachments folder.";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.rows.length > 0: PreviewPane {
+                vertical-stretch: 3;
+                min-height: 240px;
+                preview: root.preview;
+                open => { root.open-file(root.preview.id); }
+            }
+
+            if root.rows.length > 0: ListView {
+                vertical-stretch: 2;
+                min-height: 140px;
+                for a in root.rows: Rectangle {
+                    height: 62px;
+                    background: a.id == root.preview.id ? Theme.accent-soft : (row-touch.has-hover ? Theme.hover : transparent);
+                    row-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select(a.id); }
+                        double-clicked => { root.open-file(a.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            FileTile { kind: a.kind; has-thumb: a.has-thumb; thumb: a.thumb; size: 42px; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            Text { text: a.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                            Text { text: a.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                        }
+                        if root.confirm-id != a.id: VerticalLayout {
+                            alignment: center;
+                            IconButton { icon: Icons.trash; danger: true; clicked => { root.confirm-id = a.id; } }
+                        }
+                        if root.confirm-id == a.id: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                GhostButton { text: "Cancel"; clicked => { root.confirm-id = -1; } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    width: 76px;
+                                    border-radius: Theme.radius-sm;
+                                    background: del-touch.has-hover ? Theme.negative.darker(0.1) : Theme.negative;
+                                    del-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.confirm-id = -1;
+                                            root.delete(a.id);
+                                        }
+                                    }
+                                    Text { text: "Delete"; font-size: Theme.font-sm; font-weight: 600; color: Theme.on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+
+            if root.message != "": HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 8px;
+                Banner { text: root.message; }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface-alt;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.text-muted; }
+                        }
+                        Text { text: "Ctrl+V pastes copied files or a screenshot"; font-size: Theme.font-xs; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+                PrimaryButton { text: "Add files…"; icon: Icons.plus; clicked => { root.add(); } }
+            }
+        }
+    }
+}

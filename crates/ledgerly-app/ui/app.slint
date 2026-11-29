@@ -1,0 +1,1904 @@
+import "fonts/InterVariable.ttf";
+import { CheckBox, ComboBox, ListView, Palette, Switch } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, CategoryChip, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, NavItem, PrimaryButton, StatCard } from "widgets.slint";
+import { CategoryPicker, PickRow } from "category-picker.slint";
+import { AttachmentsPanel, AttRow, Preview } from "attachments-panel.slint";
+import { AttachmentsPage, AllAttRow } from "attachments-page.slint";
+import { BudgetPage, BudgetDetail, BudgetUi, BudgetRow, MonthCell, YearRow, YearCell, Stat, Suggestion, DetailLine } from "budget-page.slint";
+import { BillsPage, BillEditor, BillsUi, BillRow, SharedRow } from "bills-page.slint";
+import { CashflowPage, CashflowUi, FlowRow } from "cashflow-page.slint";
+import { ImportDialog, ImportUi, ImportLine } from "import-dialog.slint";
+import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow } from "settings-page.slint";
+import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
+
+export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow }
+
+export struct TxRow {
+    date: string,
+    account: string,
+    // Index into Theme.chips for the account's dot.
+    account-color: int,
+    payee: string,
+    // "Bills" and "Life Insurance" for "Bills:Life Insurance"; parent is empty without a ':'.
+    category-parent: string,
+    category-name: string,
+    category-archived: bool,
+    // How many files are attached.
+    attachments: int,
+    memo: string,
+    amount: string,
+    positive: bool,
+    // A linked transfer: the other side's account.
+    transfer-to: string,
+    // Split into parts: clicking the category opens the split.
+    split: bool,
+}
+
+// One line of the Split dialog; the amount has no sign.
+export struct PartRow {
+    category-parent: string,
+    category-name: string,
+    amount: string,
+    memo: string,
+}
+
+// A row that could be the other side of a transfer.
+export struct LinkRow {
+    date: string,
+    payee: string,
+    // "Uncategorised · same day", "Groceries · 3 days apart · $0.01 different".
+    detail: string,
+    amount: string,
+    positive: bool,
+    suggested: bool,
+}
+
+// One line of the Accounts list: a section header ("OPEN · 13") or an account.
+export struct AccRow {
+    is-group: bool,
+    id: int,
+    name: string,
+    detail: string,
+    last-activity: string,
+    balance: string,
+    positive: bool,
+    // Index into Theme.chips, the same dot as in the register.
+    color: int,
+    archived: bool,
+    // Only an account at $0.00 can be archived.
+    can-archive: bool,
+    // Archived while its balance is not zero (an import added to it): the money is out of the totals.
+    stranded: bool,
+}
+
+// One account in the sidebar's list on the Register.
+export struct SideAccount {
+    name: string,
+    balance: string,
+    positive: bool,
+    // Index into Theme.chips, the same dot as in the register.
+    color: int,
+    picked: bool,
+    archived: bool,
+}
+
+// One line of the Categories list: either a parent header ("Transportation") or one of its
+// categories ("Insurance", stored as "Transportation:Insurance").
+export struct CatRow {
+    is-group: bool,
+    id: int,
+    name: string,
+    count: string,
+    archived: bool,
+}
+
+export component AppWindow inherits Window {
+    title: "Ledgerly";
+    icon: @image-url("../assets/ledgerly.svg");
+    preferred-width: 1360px;
+    preferred-height: 860px;
+    min-width: 1000px;
+    min-height: 600px;
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    default-font-size: Theme.font-md;
+
+    // Everything larger or smaller (1 bigger, -1 smaller, 0 back to 100%). Ctrl+scroll and
+    // Ctrl +/−/0 are caught before Slint sees them (main.rs), since the lists take scroll events.
+    callback zoom(int);
+    // "Zoom 80%" when not at 100%.
+    in property <string> zoom-label;
+
+    // 0 = Register, 1 = Categories, 2 = Accounts, 3 = Attachments, 4 = Budget, 5 = Bills, 6 = Cashflow,
+    // 7 = Settings, 8 = Reports.
+    in-out property <int> page: 4;
+    // 0 = follow the desktop, 1 = light, 2 = dark.
+    in property <int> theme-override: 0;
+    changed theme-override => {
+        Palette.color-scheme = root.theme-override == 2 ? ColorScheme.dark
+            : root.theme-override == 1 ? ColorScheme.light : ColorScheme.unknown;
+    }
+
+    // Register
+    in property <[TxRow]> rows;
+    in property <string> subtitle;
+    in property <string> shown;
+    in property <string> stat-count;
+    in property <string> stat-in;
+    in property <string> stat-out;
+    in property <string> stat-net;
+    in property <bool> stat-net-positive;
+    in property <int> sort-column: 0;
+    in property <bool> sort-ascending: false;
+    in-out property <int> selected: -1;
+    in-out property <length> list-viewport-y: 0px;
+    in property <string> perf;
+    // Bills due in the next days, shown above the register.
+    in property <string> reg-upcoming;
+    // Transactions without a category (flagged in the sidebar), and the register showing only those.
+    in property <int> uncategorised-count;
+    in-out property <bool> reg-uncategorised-only;
+    callback reg-uncategorised-toggled();
+
+    // Splitwise is set up: the Register shows its import button and the right-click split.
+    in property <bool> splitwise-ready;
+    callback splitwise-import();
+    // The right-click menu on a register row, where the pointer was.
+    in-out property <bool> ctx-open;
+    in-out property <length> ctx-x;
+    in-out property <length> ctx-y;
+    callback split-start(int);
+    // Deleting a register row: the confirmation and what it says.
+    in-out property <bool> del-open;
+    in property <string> del-title;
+    in property <string> del-detail;
+    in property <string> del-message;
+    // A linked transfer's other side, offered for deleting too.
+    in property <string> del-other;
+    in-out property <bool> del-both;
+    callback delete-start(int);
+    callback delete-confirmed();
+    // Shows the other side of the transfer on this row.
+    callback transfer-jump(int);
+    // Picking the other side of a transfer.
+    in-out property <bool> link-open;
+    in property <string> link-title;
+    in property <string> link-subtitle;
+    in property <[LinkRow]> link-rows;
+    in-out property <int> link-index;
+    callback link-confirm();
+    callback link-create();
+    // Editing a register row.
+    in-out property <bool> edit-open;
+    in property <string> edit-about;
+    in property <string> edit-note;
+    in-out property <string> edit-date;
+    in-out property <string> edit-payee;
+    in-out property <string> edit-memo;
+    in-out property <string> edit-amount;
+    in property <string> edit-message;
+    callback edit-start(int);
+    callback edit-save();
+    // The same dialog for a new transaction typed by hand, with its account.
+    in property <bool> edit-new;
+    in property <[string]> edit-accounts;
+    in-out property <int> edit-account-index;
+    callback new-start();
+    // Split dialog. `parts-line` is the line whose category the picker is choosing (-1: none).
+    in-out property <bool> parts-open;
+    in property <string> parts-title;
+    in property <string> parts-subtitle;
+    in property <[PartRow]> parts-rows;
+    in property <string> parts-left;
+    in property <bool> parts-left-ok;
+    in property <string> parts-message;
+    in property <bool> parts-existing;
+    in-out property <int> parts-line: -1;
+    callback parts-start(int);
+    callback parts-amount-edited(int, string);
+    callback parts-memo-edited(int, string);
+    callback parts-category-picked(int, string);
+    callback parts-add();
+    callback parts-remove(int);
+    callback parts-save();
+    callback parts-unsplit();
+
+    // The sidebar's account list on the Register: click shows one account, the box adds or
+    // removes one, "All accounts" shows every one.
+    in property <[SideAccount]> side-accounts;
+    in property <bool> side-all;
+    in property <int> side-archived-count;
+    in-out property <bool> side-show-archived: false;
+    callback side-account-only(string);
+    callback side-account-toggle(string);
+    callback side-accounts-all();
+    callback side-refresh();
+    callback filter-changed(string);
+    callback sort-by(int);
+    callback category-picked(int, string);
+
+    // Category picker over the register; Rust fills and filters `picker-rows`.
+    in-out property <bool> picker-open: false;
+    in property <[PickRow]> picker-rows;
+    in-out property <int> picker-highlight: -1;
+    in-out property <length> picker-x;
+    in-out property <length> picker-cell-top;
+    in-out property <length> picker-cell-bottom;
+    callback picker-opened();
+    // After "Transfer…": the picker lists the accounts to transfer with.
+    in-out property <bool> picker-transfer-mode;
+    callback picker-transfer-step();
+    callback picker-filter-changed(string);
+    callback picker-step(int);
+
+    // Attachments panel for the selected register row; Rust fills the list.
+    in-out property <bool> att-open: false;
+    in property <string> att-title;
+    in property <string> att-subtitle;
+    in property <[AttRow]> att-rows;
+    in property <string> att-message;
+    callback att-opened(int);
+    callback att-add();
+    callback att-files-picked([string]);
+    callback att-paste();
+
+    // The attachment being previewed, in the transaction panel or on the Attachments page.
+    in property <Preview> preview: { id: -1 };
+    callback preview-select(int);
+    callback preview-open(int);
+
+    // Attachments page.
+    in property <[AllAttRow]> all-att-rows;
+    in property <string> all-att-summary;
+    in property <bool> all-att-sort-ascending: false;
+    callback all-att-filter(string);
+    callback all-att-sort();
+    callback all-att-goto(int);
+    callback all-att-thumbs-ready();
+    callback page-shown(int);
+    changed page => { root.page-shown(root.page); }
+
+    // Register search text, so going to a transaction can clear it.
+    in-out property <string> reg-search;
+    callback att-delete(int);
+    out property <length> probe-attach-x: att-header.absolute-position.x + att-header.width / 2;
+    // Where the X of the register search box is (it sits 22px in from the box's right edge).
+    out property <length> probe-search-clear-x: reg-search-box.absolute-position.x + reg-search-box.width - 22px;
+    out property <length> probe-search-clear-y: reg-search-box.absolute-position.y + reg-search-box.height / 2;
+
+    // Accounts
+    in property <[AccRow]> acc-rows;
+    in property <string> acc-summary;
+    in property <string> acc-assets;
+    in property <string> acc-debts;
+    in property <string> acc-net;
+    in property <bool> acc-net-positive;
+    in-out property <bool> acc-show-archived: false;
+    // 0 = last activity, 1 = name, 2 = balance (see accounts.rs).
+    in property <int> acc-sort-column: 0;
+    in property <bool> acc-sort-ascending: false;
+    callback acc-sort-by(int);
+    in property <string> acc-message;
+    in property <bool> acc-message-warning;
+    callback acc-refresh();
+    callback acc-set-archived(int, bool);
+
+    // Categories
+    in property <[CatRow]> cat-rows;
+    in-out property <int> cat-selected: -1;
+    in-out property <string> cat-edit-name;
+    in-out property <bool> cat-show-archived: false;
+    in property <string> cat-message;
+    in property <bool> cat-merge-pending: false;
+    in property <string> cat-summary;
+    callback cat-filter-changed(string);
+    callback cat-refresh();
+    callback cat-add(string);
+    callback cat-rename(int, string);
+    callback cat-set-archived(int, bool);
+    callback cat-merge-confirm();
+    callback cat-merge-cancel();
+    // Deleting the selected category, after a confirmation in the message banner.
+    in property <bool> cat-delete-pending;
+    callback cat-delete-start(int);
+    callback cat-delete-confirm();
+    callback cat-select(int);
+
+    // Where the first register row and its category cell are, for the headless check.
+    out property <length> probe-row-y: reg-list.absolute-position.y + Theme.row-height / 2;
+    out property <length> probe-category-x: cat-header.absolute-position.x + 40px;
+    out property <length> probe-row-x: reg-list.absolute-position.x + 200px;
+
+    property <length> w-date: 104px;
+    property <length> w-account: 190px;
+    property <length> w-category: 250px;
+    property <length> w-amount: 130px;
+    property <length> gap: 16px;
+
+    HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: Theme.sidebar-width;
+            background: Theme.surface;
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.border;
+            }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-bottom: 22px;
+                    padding-top: 4px;
+                    spacing: 12px;
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        source: @image-url("../assets/ledgerly.svg");
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text { text: "Ledgerly"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                        Text { text: "Personal finance"; font-size: Theme.font-xs; color: Theme.text-muted; }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    Text {
+                        text: "VIEWS";
+                        font-size: Theme.font-xs;
+                        font-weight: 600;
+                        letter-spacing: 0.8px;
+                        color: Theme.text-faint;
+                        height: 26px;
+                        vertical-alignment: center;
+                    }
+                }
+                NavItem {
+                    text: "Budget";
+                    icon: Icons.budget;
+                    active: root.page == 4;
+                    clicked => { root.page = 4; }
+                }
+                NavItem {
+                    text: "Register";
+                    icon: Icons.register;
+                    active: root.page == 0;
+                    badge: root.uncategorised-count > 0 ? root.uncategorised-count : "";
+                    clicked => { root.page = 0; }
+                    // The count opens the register on the transactions it counts.
+                    badge-clicked => {
+                        root.page = 0;
+                        if !root.reg-uncategorised-only {
+                            root.reg-uncategorised-only = true;
+                            root.reg-uncategorised-toggled();
+                        }
+                    }
+                }
+                NavItem {
+                    text: "Bills";
+                    icon: Icons.calendar;
+                    active: root.page == 5;
+                    clicked => { root.page = 5; }
+                }
+                NavItem {
+                    text: "Cashflow";
+                    icon: Icons.trend;
+                    active: root.page == 6;
+                    clicked => { root.page = 6; }
+                }
+                NavItem {
+                    text: "Reports";
+                    icon: Icons.report;
+                    active: root.page == 8;
+                    clicked => { root.page = 8; }
+                }
+                NavItem {
+                    text: "Accounts";
+                    icon: Icons.bank;
+                    active: root.page == 2;
+                    clicked => { root.page = 2; }
+                }
+                NavItem {
+                    text: "Attachments";
+                    icon: Icons.paperclip;
+                    active: root.page == 3;
+                    clicked => { root.page = 3; }
+                }
+                NavItem {
+                    text: "Categories";
+                    icon: Icons.tag;
+                    active: root.page == 1;
+                    clicked => { root.page = 1; }
+                }
+                if root.page != 0: Rectangle { vertical-stretch: 1; }
+                if root.page == 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-top: 14px;
+                        Text {
+                            text: "ACCOUNTS";
+                            font-size: Theme.font-xs;
+                            font-weight: 600;
+                            letter-spacing: 0.8px;
+                            color: Theme.text-faint;
+                            height: 26px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: root.side-all ? Theme.accent-soft : (all-touch.has-hover ? Theme.hover : transparent);
+                        all-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.side-accounts-all(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: "All accounts";
+                                font-size: Theme.font-md;
+                                font-weight: root.side-all ? 600 : 500;
+                                color: root.side-all ? Theme.text : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for a in root.side-accounts: Rectangle {
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: a.picked ? Theme.accent-soft : (acc-touch.has-hover ? Theme.hover : transparent);
+                            acc-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.side-account-only(a.name); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                // The box adds this account to (or removes it from) the ones shown.
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: a.picked ? Theme.accent : (box-touch.has-hover ? Theme.text-muted : Theme.border);
+                                        background: a.picked ? Theme.accent : transparent;
+                                        box-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.side-account-toggle(a.name); }
+                                        }
+                                        if a.picked: Icon {
+                                            x: 2px;
+                                            y: 2px;
+                                            width: 12px;
+                                            height: 12px;
+                                            data: Icons.check;
+                                            color: Theme.on-accent;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: Theme.chips[a.color];
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 0px;
+                                    Text {
+                                        text: a.name;
+                                        font-size: Theme.font-sm;
+                                        font-weight: a.picked ? 600 : 500;
+                                        font-italic: a.archived;
+                                        color: a.picked ? Theme.text : Theme.text-muted;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: a.balance;
+                                        font-size: Theme.font-xs;
+                                        color: a.positive ? Theme.positive : Theme.text-faint;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.side-archived-count > 0: HorizontalLayout {
+                        padding-left: 10px;
+                        padding-top: 6px;
+                        Switch {
+                            text: "Archived (" + root.side-archived-count + ")";
+                            checked <=> root.side-show-archived;
+                            toggled => { root.side-refresh(); }
+                        }
+                    }
+                }
+                NavItem {
+                    text: "Settings";
+                    icon: Icons.settings;
+                    active: root.page == 7;
+                    clicked => { root.page = 7; }
+                }
+                if root.zoom-label != "": HorizontalLayout {
+                    padding-left: 10px;
+                    Text {
+                        text: root.zoom-label + " · Ctrl+0 resets";
+                        font-size: Theme.font-xs;
+                        color: Theme.text-faint;
+                    }
+                }
+            }
+        }
+
+        // Pages. The explicit limits keep this area as wide as the window: otherwise it takes
+        // its size from the pages inside and can end up narrower than the window.
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            max-width: 100000px;
+            min-height: 0px;
+            max-height: 100000px;
+
+            // ---- Register ----
+            VerticalLayout {
+                visible: root.page == 0;
+                padding: Theme.page-padding;
+                spacing: 20px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                    Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    StatCard { label: "TRANSACTIONS"; value: root.stat-count; note: "matching the search"; }
+                    StatCard { label: "MONEY IN"; value: root.stat-in; value-color: Theme.positive; note: "excluding transfers and equity"; }
+                    StatCard { label: "MONEY OUT"; value: root.stat-out; note: "excluding transfers and equity"; }
+                    StatCard {
+                        label: "NET";
+                        value: root.stat-net;
+                        value-color: root.stat-net-positive ? Theme.positive : Theme.negative;
+                        note: "in minus out";
+                    }
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        if root.reg-upcoming != "": Rectangle {
+                            height: 36px;
+                            background: Theme.info-soft;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon { data: Icons.calendar; width: 14px; height: 14px; color: Theme.accent; }
+                                }
+                                Text {
+                                    text: root.reg-upcoming;
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.page = 5; }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            reg-search-box := InputField {
+                                horizontal-stretch: 1;
+                                icon: Icons.search;
+                                placeholder: "Search payee, memo, category or account";
+                                text <=> root.reg-search;
+                                edited(text) => { root.filter-changed(text); }
+                            }
+                            if root.splitwise-ready: GhostButton {
+                                text: "Splitwise";
+                                min-width: 90px;
+                                height: 36px;
+                                clicked => { root.splitwise-import(); }
+                            }
+                            GhostButton {
+                                text: "New transaction";
+                                min-width: 130px;
+                                height: 36px;
+                                clicked => { root.new-start(); }
+                            }
+                            GhostButton {
+                                text: "Import file…";
+                                min-width: 110px;
+                                height: 36px;
+                                clicked => { ImportUi.pick-files(); }
+                            }
+                            // Only transactions without a category; amber while there are any.
+                            uncat := Rectangle {
+                                width: uncat-label.preferred-width + 24px;
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                border-width: 1px;
+                                border-color: root.reg-uncategorised-only ? Theme.accent
+                                    : (root.uncategorised-count > 0 ? Theme.warning : Theme.border);
+                                background: root.reg-uncategorised-only ? Theme.accent-soft
+                                    : (uncat-touch.has-hover ? Theme.hover : (root.uncategorised-count > 0 ? Theme.warning-soft : transparent));
+                                uncat-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.reg-uncategorised-only = !root.reg-uncategorised-only;
+                                        root.reg-uncategorised-toggled();
+                                    }
+                                }
+                                uncat-label := Text {
+                                    text: "Uncategorised · " + root.uncategorised-count;
+                                    font-size: Theme.font-sm;
+                                    font-weight: 600;
+                                    color: root.reg-uncategorised-only ? Theme.accent
+                                        : (root.uncategorised-count > 0 ? Theme.warning : Theme.text-muted);
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: root.shown;
+                                font-size: Theme.font-sm;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Divider { }
+                        Rectangle {
+                            height: 38px;
+                            background: Theme.surface-alt;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: root.gap;
+                                HeaderCell { width: root.w-date; text: "DATE"; column: 0; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                HeaderCell { horizontal-stretch: 1; text: "DESCRIPTION"; column: 2; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                HeaderCell { width: root.w-account; text: "ACCOUNT"; column: 1; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                cat-header := HeaderCell { width: root.w-category; text: "CATEGORY"; column: 3; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                HeaderCell { width: root.w-amount; text: "AMOUNT"; column: 5; align: right; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                att-header := Rectangle { width: 32px; }
+                            }
+                        }
+                        Divider { }
+
+                        // Ctrl+V on the selected transaction attaches copied files or a screenshot.
+                        reg-keys := FocusScope {
+                          vertical-stretch: 1;
+                          key-pressed(event) => {
+                              if event.modifiers.control && (event.text == "v" || event.text == "V") && root.selected >= 0 {
+                                  root.att-opened(root.selected);
+                                  root.att-open = true;
+                                  root.att-paste();
+                                  return accept;
+                              }
+                              reject
+                          }
+                          reg-list := ListView {
+                            width: 100%;
+                            height: 100%;
+                            content-y <=> root.list-viewport-y;
+                            for row[i] in root.rows: Rectangle {
+                                height: Theme.row-height;
+                                background: i == root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+
+                                touch := TouchArea {
+                                    clicked => {
+                                        root.selected = i;
+                                        reg-keys.focus();
+                                    }
+                                    double-clicked => {
+                                        root.selected = i;
+                                        root.edit-start(i);
+                                    }
+                                    pointer-event(e) => {
+                                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                            root.selected = i;
+                                            root.ctx-x = self.absolute-position.x + self.mouse-x;
+                                            root.ctx-y = self.absolute-position.y + self.mouse-y;
+                                            root.ctx-open = true;
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    Text {
+                                        width: root.w-date;
+                                        text: row.date;
+                                        font-size: Theme.font-sm;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: row.payee;
+                                            font-size: Theme.font-md;
+                                            font-weight: 550;
+                                            color: Theme.text;
+                                            overflow: elide;
+                                        }
+                                        if row.memo != "": Text {
+                                            text: row.memo;
+                                            font-size: Theme.font-xs;
+                                            color: Theme.text-faint;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        width: root.w-account;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 8px;
+                                                height: 8px;
+                                                border-radius: 4px;
+                                                background: Theme.chips[row.account-color];
+                                            }
+                                        }
+                                        Text {
+                                            text: row.account;
+                                            font-size: Theme.font-sm;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    cell := Rectangle {
+                                        width: root.w-category;
+                                        cell-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.selected = i;
+                                                if row.split {
+                                                    root.parts-start(i);
+                                                    return;
+                                                }
+                                                root.picker-x = cell.absolute-position.x;
+                                                root.picker-cell-top = cell.absolute-position.y + (cell.height - chip.height) / 2;
+                                                root.picker-cell-bottom = root.picker-cell-top + chip.height;
+                                                root.picker-opened();
+                                                root.picker-open = true;
+                                            }
+                                        }
+                                        chip := CategoryChip {
+                                            x: 0;
+                                            y: (parent.height - self.height) / 2;
+                                            max-width: parent.width;
+                                            parent: row.category-parent;
+                                            name: row.category-name;
+                                            archived: row.category-archived;
+                                            clearable: row.category-name != "";
+                                            active: cell-touch.has-hover || self.clear-hover || (i == root.selected && root.picker-open);
+                                            cleared => {
+                                                root.selected = i;
+                                                root.category-picked(i, "");
+                                            }
+                                        }
+                                        if row.transfer-to != "": Rectangle {
+                                            x: chip.width + 4px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: min(jump-text.preferred-width + 14px, parent.width - chip.width - 4px);
+                                            height: 24px;
+                                            border-radius: 12px;
+                                            background: jump-touch.has-hover ? Theme.accent-soft : transparent;
+                                            jump-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.transfer-jump(i); }
+                                            }
+                                            jump-text := Text {
+                                                x: 7px;
+                                                width: parent.width - 14px;
+                                                height: parent.height;
+                                                text: "→ " + row.transfer-to;
+                                                font-size: Theme.font-xs;
+                                                color: Theme.accent;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: root.w-amount;
+                                        text: row.amount;
+                                        font-size: Theme.font-md;
+                                        font-weight: 600;
+                                        color: row.positive ? Theme.positive : Theme.text;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    // Paperclip: always shown when files are attached, otherwise
+                                    // only on hover or for the selected row, so adding is one click.
+                                    Rectangle {
+                                        width: 32px;
+                                        att-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.selected = i;
+                                                root.att-opened(i);
+                                                root.att-open = true;
+                                            }
+                                        }
+                                        if row.attachments > 0 || att-touch.has-hover || i == root.selected: HorizontalLayout {
+                                            alignment: center;
+                                            spacing: 2px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Icon {
+                                                    data: Icons.paperclip;
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    color: row.attachments > 0 ? Theme.accent : (att-touch.has-hover ? Theme.text-muted : Theme.text-faint);
+                                                }
+                                            }
+                                            if row.attachments > 1: Text {
+                                                text: row.attachments;
+                                                font-size: Theme.font-xs;
+                                                font-weight: 650;
+                                                color: Theme.accent;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.border;
+                                    opacity: 0.6;
+                                }
+                            }
+                          }
+                        }
+                        if root.selected >= 0 && !root.att-open: Rectangle {
+                            height: 34px;
+                            background: Theme.info-soft;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.accent; }
+                                }
+                                Text {
+                                    text: "Ctrl+V attaches copied files or a screenshot to the selected transaction · the paperclip shows its attachments";
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Accounts ----
+            VerticalLayout {
+                visible: root.page == 2;
+                padding: Theme.page-padding;
+                spacing: 20px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Accounts"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                    Text { text: root.acc-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    StatCard { label: "ASSETS"; value: root.acc-assets; value-color: Theme.positive; note: "open accounts in credit"; }
+                    StatCard { label: "DEBTS"; value: root.acc-debts; note: "open accounts in debit"; }
+                    StatCard {
+                        label: "NET";
+                        value: root.acc-net;
+                        value-color: root.acc-net-positive ? Theme.positive : Theme.negative;
+                        note: "assets minus debts";
+                    }
+                }
+
+                if root.acc-message != "": Banner { text: root.acc-message; warning: root.acc-message-warning; }
+
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        HorizontalLayout {
+                            padding: 14px;
+                            padding-left: 20px;
+                            spacing: 16px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals.";
+                                font-size: Theme.font-sm;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Switch {
+                                text: "Show archived";
+                                checked <=> root.acc-show-archived;
+                                toggled => { root.acc-refresh(); }
+                            }
+                        }
+                        Divider { }
+                        Rectangle {
+                            height: 38px;
+                            background: Theme.surface-alt;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: root.gap;
+                                HeaderCell { horizontal-stretch: 1; text: "ACCOUNT"; column: 1; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                HeaderCell { width: 130px; text: "LAST ACTIVITY"; column: 0; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                HeaderCell { width: 160px; text: "BALANCE"; align: right; column: 2; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                Rectangle { width: 100px; }
+                            }
+                        }
+                        Divider { }
+                        ListView {
+                            for a in root.acc-rows: Rectangle {
+                                height: a.is-group ? 36px : 58px;
+                                background: a.is-group ? Theme.surface-alt : (atouch.has-hover ? Theme.hover : transparent);
+
+                                atouch := TouchArea { enabled: !a.is-group; }
+                                if a.is-group: HorizontalLayout {
+                                    padding-left: 20px;
+                                    Text {
+                                        text: a.name;
+                                        font-size: Theme.font-xs;
+                                        font-weight: 650;
+                                        letter-spacing: 0.6px;
+                                        color: Theme.text-faint;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if !a.is-group: HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    opacity: a.archived ? 0.7 : 1.0;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 10px;
+                                                height: 10px;
+                                                border-radius: 5px;
+                                                background: Theme.chips[a.color];
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 3px;
+                                            Text {
+                                                text: a.name;
+                                                font-size: Theme.font-md;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: a.detail;
+                                                font-size: Theme.font-xs;
+                                                color: a.stranded ? Theme.warning : Theme.text-faint;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: 130px;
+                                        text: a.last-activity;
+                                        font-size: Theme.font-sm;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        width: 160px;
+                                        text: a.balance;
+                                        font-size: Theme.font-lg;
+                                        font-weight: 650;
+                                        color: a.positive ? Theme.positive : Theme.text;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        width: 100px;
+                                        alignment: center;
+                                        GhostButton {
+                                            text: a.archived ? "Unarchive" : "Archive";
+                                            enabled: a.archived || a.can-archive;
+                                            clicked => { root.acc-set-archived(a.id, !a.archived); }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.border;
+                                    opacity: 0.6;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- Attachments ----
+            AttachmentsPage {
+                visible: root.page == 3;
+                rows: root.all-att-rows;
+                summary: root.all-att-summary;
+                sort-ascending: root.all-att-sort-ascending;
+                preview: root.preview;
+                filter-changed(text) => { root.all-att-filter(text); }
+                toggle-sort => { root.all-att-sort(); }
+                select(id) => { root.preview-select(id); }
+                open-file(id) => { root.preview-open(id); }
+                go-to-transaction(id) => { root.all-att-goto(id); }
+            }
+
+            // ---- Budget ----
+            BudgetPage {
+                visible: root.page == 4;
+                width: 100%;
+                height: 100%;
+            }
+
+            // ---- Bills ----
+            BillsPage {
+                visible: root.page == 5;
+                width: 100%;
+                height: 100%;
+            }
+
+            // ---- Reports ----
+            ReportsPage {
+                visible: root.page == 8;
+                width: 100%;
+                height: 100%;
+            }
+
+            // ---- Settings ----
+            SettingsPage {
+                visible: root.page == 7;
+                width: 100%;
+                height: 100%;
+            }
+
+            // ---- Cashflow ----
+            CashflowPage {
+                visible: root.page == 6;
+                width: 100%;
+                height: 100%;
+            }
+
+            // ---- Categories ----
+            VerticalLayout {
+                visible: root.page == 1;
+                padding: Theme.page-padding;
+                spacing: 20px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Categories"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                        Text { text: root.cat-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        PrimaryButton {
+                            text: "New category";
+                            icon: Icons.plus;
+                            clicked => { root.cat-select(-1); new-name.text = ""; }
+                        }
+                    }
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 16px;
+                            InputField {
+                                horizontal-stretch: 1;
+                                icon: Icons.search;
+                                placeholder: "Filter categories";
+                                edited(text) => { root.cat-filter-changed(text); }
+                            }
+                            Switch {
+                                text: "Show archived";
+                                checked <=> root.cat-show-archived;
+                                toggled => { root.cat-refresh(); }
+                            }
+                        }
+                        Divider { }
+                        Rectangle {
+                            height: 38px;
+                            background: Theme.surface-alt;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: root.gap;
+                                HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
+                                HeaderCell { width: 120px; text: "TRANSACTIONS"; align: right; }
+                                Rectangle { width: 100px; }
+                            }
+                        }
+                        Divider { }
+                        ListView {
+                            for c[i] in root.cat-rows: Rectangle {
+                                height: c.is-group ? 40px : 44px;
+                                background: c.is-group ? Theme.surface-alt
+                                    : (i == root.cat-selected ? Theme.accent-soft : (ctouch.has-hover ? Theme.hover : transparent));
+                                opacity: c.archived && i != root.cat-selected ? 0.6 : 1.0;
+
+                                ctouch := TouchArea {
+                                    enabled: !c.is-group;
+                                    clicked => { root.cat-select(i); }
+                                }
+                                if c.is-group: HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: c.name;
+                                        font-size: Theme.font-md;
+                                        font-weight: 700;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        width: 120px;
+                                        text: c.count;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { width: 100px; }
+                                }
+                                if !c.is-group: HorizontalLayout {
+                                    padding-left: 40px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Text {
+                                                text: c.name;
+                                                font-size: Theme.font-md;
+                                                font-weight: 500;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                            }
+                                            if c.archived: Rectangle {
+                                                width: archived-label.preferred-width + 14px;
+                                                height: 18px;
+                                                border-radius: 9px;
+                                                background: Theme.surface-alt;
+                                                archived-label := Text {
+                                                    text: "Archived";
+                                                    font-size: Theme.font-xs;
+                                                    font-weight: 600;
+                                                    color: Theme.text-muted;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: 120px;
+                                        text: c.count;
+                                        font-size: Theme.font-md;
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        width: 100px;
+                                        alignment: center;
+                                        GhostButton {
+                                            text: c.archived ? "Unarchive" : "Archive";
+                                            clicked => { root.cat-set-archived(c.id, !c.archived); }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.border;
+                                    opacity: 0.6;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        Text {
+                            text: root.cat-selected >= 0 ? "Rename category" : "New category";
+                            font-size: Theme.font-lg;
+                            font-weight: 650;
+                            color: Theme.text;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            new-name := InputField {
+                                horizontal-stretch: 1;
+                                text <=> root.cat-edit-name;
+                                placeholder: "Group:Name, e.g. Housing:Parking";
+                                accepted(text) => {
+                                    if root.cat-selected >= 0 {
+                                        root.cat-rename(root.cat-rows[root.cat-selected].id, text);
+                                    } else {
+                                        root.cat-add(text);
+                                    }
+                                }
+                            }
+                            PrimaryButton {
+                                text: root.cat-selected >= 0 ? "Rename" : "Add";
+                                clicked => {
+                                    if root.cat-selected >= 0 {
+                                        root.cat-rename(root.cat-rows[root.cat-selected].id, root.cat-edit-name);
+                                    } else {
+                                        root.cat-add(root.cat-edit-name);
+                                    }
+                                }
+                            }
+                            if root.cat-selected >= 0: VerticalLayout {
+                                alignment: center;
+                                GhostButton {
+                                    text: "Delete…";
+                                    height: 36px;
+                                    clicked => { root.cat-delete-start(root.cat-rows[root.cat-selected].id); }
+                                }
+                            }
+                        }
+                        if root.cat-message != "": Banner {
+                            text: root.cat-message;
+                            warning: root.cat-merge-pending || root.cat-delete-pending;
+                            if root.cat-delete-pending: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 32px;
+                                    width: cat-del-label.preferred-width + 24px;
+                                    border-radius: Theme.radius-sm;
+                                    background: cat-del-touch.has-hover ? Theme.negative.darker(0.15) : Theme.negative;
+                                    cat-del-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.cat-delete-confirm(); }
+                                    }
+                                    cat-del-label := Text { text: "Delete"; font-size: Theme.font-md; font-weight: 600; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                            }
+                            if root.cat-delete-pending: VerticalLayout {
+                                alignment: center;
+                                GhostButton {
+                                    text: "Cancel";
+                                    clicked => { root.cat-merge-cancel(); }
+                                }
+                            }
+                            if root.cat-merge-pending: VerticalLayout {
+                                alignment: center;
+                                PrimaryButton {
+                                    text: "Merge";
+                                    clicked => { root.cat-merge-confirm(); }
+                                }
+                            }
+                            if root.cat-merge-pending: VerticalLayout {
+                                alignment: center;
+                                GhostButton {
+                                    text: "Cancel";
+                                    clicked => { root.cat-merge-cancel(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    if root.parts-open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        Rectangle {
+            width: min(720px, parent.width - 80px);
+            height: min(parts-panel.preferred-height, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000050;
+            TouchArea { }
+            parts-panel := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.parts-title; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; overflow: elide; }
+                        Text { text: root.parts-subtitle; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+                    }
+                    IconButton { icon: Icons.close; clicked => { root.parts-open = false; } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 220px; text: "CATEGORY"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    Text { horizontal-stretch: 1; text: "MEMO"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    Text { width: 130px; text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    Rectangle { width: 32px; }
+                }
+                for line[i] in root.parts-rows: HorizontalLayout {
+                    spacing: 10px;
+                    height: 40px;
+                    line-cell := Rectangle {
+                        width: 220px;
+                        line-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.parts-line = i;
+                                root.picker-x = line-cell.absolute-position.x;
+                                root.picker-cell-top = line-cell.absolute-position.y + (line-cell.height - line-chip.height) / 2;
+                                root.picker-cell-bottom = root.picker-cell-top + line-chip.height;
+                                root.picker-opened();
+                                root.picker-open = true;
+                            }
+                        }
+                        line-chip := CategoryChip {
+                            x: 0;
+                            y: (parent.height - self.height) / 2;
+                            max-width: parent.width;
+                            parent: line.category-parent;
+                            name: line.category-name == "" ? "Pick a category" : line.category-name;
+                            active: line-touch.has-hover || (root.picker-open && root.parts-line == i);
+                        }
+                    }
+                    InputField {
+                        horizontal-stretch: 1;
+                        text <=> line.memo;
+                        placeholder: "Optional";
+                        edited(t) => { root.parts-memo-edited(i, t); }
+                        accepted(t) => { root.parts-save(); }
+                    }
+                    InputField {
+                        width: 130px;
+                        prefix: "$";
+                        text <=> line.amount;
+                        placeholder: "0.00";
+                        edited(t) => { root.parts-amount-edited(i, t); }
+                        accepted(t) => { root.parts-save(); }
+                    }
+                    if root.parts-rows.length > 2: IconButton { width: 32px; icon: Icons.close; clicked => { root.parts-remove(i); } }
+                    if root.parts-rows.length <= 2: Rectangle { width: 32px; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    GhostButton { text: "Add a line"; height: 36px; clicked => { root.parts-add(); } }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.parts-left;
+                        font-size: Theme.font-sm;
+                        color: root.parts-left-ok ? Theme.positive : Theme.warning;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                Text {
+                    text: "Amounts go the same way as the transaction. The last line takes what is left until you type in it.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+                if root.parts-message != "": Banner { text: root.parts-message; warning: true; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    if root.parts-existing: GhostButton { text: "Remove the split"; height: 36px; clicked => { root.parts-unsplit(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    GhostButton { text: "Cancel"; height: 36px; clicked => { root.parts-open = false; } }
+                    PrimaryButton { text: "Save"; enabled: root.parts-left-ok; clicked => { root.parts-save(); } }
+                }
+            }
+        }
+    }
+
+    if root.picker-open: Rectangle {
+        // Clicking anywhere outside the picker closes it.
+        TouchArea { clicked => { root.picker-open = false; root.parts-line = -1; } }
+        picker := CategoryPicker {
+            // Opens below the pill unless there is more room above; never covers the pill.
+            property <length> room-below: root.height - root.picker-cell-bottom - 18px;
+            property <length> room-above: root.picker-cell-top - 18px;
+            property <bool> below: self.room-below >= 400px || self.room-below >= self.room-above;
+            x: min(root.picker-x, root.width - self.width - 12px);
+            y: self.below ? root.picker-cell-bottom + 6px : root.picker-cell-top - 6px - self.height;
+            max-list-height: min(320px, max(64px, (self.below ? self.room-below : self.room-above) - self.chrome-height));
+            rows: root.picker-rows;
+            highlight: root.picker-highlight;
+            init => { self.open(); }
+            filter-changed(text) => { root.picker-filter-changed(text); }
+            step(delta) => { root.picker-step(delta); }
+            pick(name) => {
+                if root.parts-line >= 0 {
+                    root.picker-open = false;
+                    root.parts-category-picked(root.parts-line, name);
+                    root.parts-line = -1;
+                } else if name == "Transfer" && !root.picker-transfer-mode {
+                    root.picker-transfer-mode = true;
+                    root.picker-transfer-step();
+                    self.restart();
+                } else {
+                    root.picker-open = false;
+                    root.picker-transfer-mode = false;
+                    root.category-picked(root.selected, name);
+                }
+            }
+            cancel => {
+                root.picker-open = false;
+                root.picker-transfer-mode = false;
+                root.parts-line = -1;
+            }
+        }
+    }
+
+    if BudgetUi.detail-open: Rectangle {
+        background: #00000040;
+        TouchArea { clicked => { BudgetUi.detail-open = false; } }
+        BudgetDetail {
+            x: parent.width - self.width;
+            width: min(480px, parent.width - 120px);
+            height: parent.height;
+            init => { self.focus-panel(); }
+            close => { BudgetUi.detail-open = false; }
+        }
+    }
+
+    if BillsUi.editing: Rectangle {
+        background: #00000040;
+        TouchArea { clicked => { BillsUi.editing = false; } }
+        BillEditor {
+            x: parent.width - self.width;
+            width: min(480px, parent.width - 120px);
+            height: parent.height;
+            init => { self.focus-panel(); }
+            close => { BillsUi.editing = false; }
+        }
+    }
+
+    if root.ctx-open: Rectangle {
+        TouchArea { clicked => { root.ctx-open = false; } }
+        Rectangle {
+            x: min(root.ctx-x, root.width - self.width - 8px);
+            y: min(root.ctx-y, root.height - self.height - 8px);
+            width: 240px;
+            height: menu.preferred-height;
+            background: Theme.surface;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000040;
+            menu := VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: edit-item.has-hover ? Theme.hover : transparent;
+                    edit-item := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.ctx-open = false;
+                            root.edit-start(root.selected);
+                        }
+                    }
+                    Text { x: 10px; text: "Edit transaction…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: parts-item.has-hover ? Theme.hover : transparent;
+                    parts-item := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.ctx-open = false;
+                            root.parts-start(root.selected);
+                        }
+                    }
+                    Text { x: 10px; text: "Split by category…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                }
+                if root.splitwise-ready: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: split-touch.has-hover ? Theme.hover : transparent;
+                    split-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.ctx-open = false;
+                            root.split-start(root.selected);
+                        }
+                    }
+                    Text { x: 10px; text: "Split with Splitwise…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: att-item.has-hover ? Theme.hover : transparent;
+                    att-item := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.ctx-open = false;
+                            root.att-opened(root.selected);
+                            root.att-open = true;
+                        }
+                    }
+                    Text { x: 10px; text: "Attachments…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: del-item.has-hover ? Theme.negative.with-alpha(0.12) : transparent;
+                    del-item := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.ctx-open = false;
+                            root.delete-start(root.selected);
+                        }
+                    }
+                    Text { x: 10px; text: "Delete transaction…"; font-size: Theme.font-md; color: Theme.negative; vertical-alignment: center; height: parent.height; }
+                }
+                if !root.splitwise-ready: Text {
+                    text: "Set up Splitwise in Settings to split transactions.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    if root.link-open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        Rectangle {
+            width: min(680px, parent.width - 80px);
+            height: min(560px, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000050;
+            TouchArea { }
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 3px;
+                    Text { text: root.link-title; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; overflow: elide; }
+                    Text { text: root.link-subtitle; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+                }
+                Text {
+                    text: root.link-index >= 0 && root.link-rows[root.link-index].suggested
+                        ? "Which transaction is the other side? The suggested one is picked; choose another if it is wrong."
+                        : "Which transaction is the other side? Nothing matches exactly: pick one, or create a new one.";
+                    font-size: Theme.font-md;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+                    ListView {
+                        for c[i] in root.link-rows: Rectangle {
+                            height: 52px;
+                            background: i == root.link-index ? Theme.accent-soft : (link-touch.has-hover ? Theme.hover : transparent);
+                            link-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.link-index = i; }
+                                double-clicked => {
+                                    root.link-index = i;
+                                    root.link-confirm();
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 8px;
+                                        border-width: 2px;
+                                        border-color: i == root.link-index ? Theme.accent : Theme.text-faint;
+                                        Rectangle {
+                                            visible: i == root.link-index;
+                                            x: 4px;
+                                            y: 4px;
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: Theme.accent;
+                                        }
+                                    }
+                                }
+                                Text { width: 96px; text: c.date; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: c.payee; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                                        if c.suggested: Rectangle {
+                                            width: sug-label.preferred-width + 14px;
+                                            height: 18px;
+                                            border-radius: 9px;
+                                            background: Theme.accent-soft;
+                                            sug-label := Text { text: "Suggested"; font-size: Theme.font-xs; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                    Text { text: c.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                }
+                                Text {
+                                    text: c.amount;
+                                    font-size: Theme.font-md;
+                                    font-weight: 600;
+                                    color: c.positive ? Theme.positive : Theme.text;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.border;
+                                opacity: 0.6;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    GhostButton { text: "Create a new one instead"; width: 210px; height: 36px; clicked => { root.link-create(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    GhostButton { text: "Cancel"; height: 36px; clicked => { root.link-open = false; } }
+                    PrimaryButton { text: "Link"; enabled: root.link-index >= 0; clicked => { root.link-confirm(); } }
+                }
+            }
+        }
+    }
+
+    if root.edit-open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        Rectangle {
+            width: min(560px, parent.width - 80px);
+            height: edit-panel.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000050;
+            TouchArea { }
+            edit-panel := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.edit-new ? "New transaction" : "Edit transaction"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                        Text { text: root.edit-about; font-size: Theme.font-sm; color: Theme.text-muted; wrap: word-wrap; }
+                    }
+                }
+                if root.edit-new: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    ComboBox { model: root.edit-accounts; current-index <=> root.edit-account-index; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "DATE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                        InputField { width: 160px; text <=> root.edit-date; placeholder: "2026-11-18"; accepted(t) => { root.edit-save(); } }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                        InputField { width: 160px; text <=> root.edit-amount; placeholder: "-12.34"; accepted(t) => { root.edit-save(); } }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Negative is money out.";
+                        font-size: Theme.font-xs;
+                        color: Theme.text-faint;
+                        vertical-alignment: bottom;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    edit-payee-field := InputField { text <=> root.edit-payee; accepted(t) => { root.edit-save(); } }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "MEMO"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    InputField { text <=> root.edit-memo; accepted(t) => { root.edit-save(); } }
+                }
+                if root.edit-note != "": Text { text: root.edit-note; font-size: Theme.font-xs; color: Theme.text-faint; wrap: word-wrap; }
+                if root.edit-message != "": Banner { text: root.edit-message; warning: true; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    GhostButton { text: "Cancel"; clicked => { root.edit-open = false; } }
+                    PrimaryButton { text: "Save"; clicked => { root.edit-save(); } }
+                }
+            }
+            init => { edit-payee-field.focus-input(); }
+        }
+    }
+
+    if root.del-open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        Rectangle {
+            width: min(480px, parent.width - 80px);
+            height: del-panel.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000050;
+            TouchArea { }
+            del-panel := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text { text: root.del-title; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+                Text { text: root.del-detail; font-size: Theme.font-md; color: Theme.text-muted; wrap: word-wrap; }
+                Text {
+                    text: "This cannot be undone. A row that came from a bank file or Splitwise comes back if that is imported again.";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+                if root.del-other != "": CheckBox {
+                    text: "Also delete the other side, in " + root.del-other;
+                    checked <=> root.del-both;
+                }
+                if root.del-message != "": Banner { text: root.del-message; warning: true; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    GhostButton { text: "Cancel"; clicked => { root.del-open = false; } }
+                    Rectangle {
+                        height: 36px;
+                        width: del-label.preferred-width + 28px;
+                        border-radius: Theme.radius-sm;
+                        background: del-touch.has-hover ? Theme.negative.darker(0.15) : Theme.negative;
+                        del-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.delete-confirmed(); }
+                        }
+                        del-label := Text { text: "Delete"; font-size: Theme.font-md; font-weight: 600; color: #ffffff; vertical-alignment: center; horizontal-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+
+    if SplitUi.open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        SplitDialog {
+            width: min(560px, parent.width - 80px);
+            height: 410px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            init => { self.focus-panel(); }
+        }
+    }
+
+    if ImportUi.open: Rectangle {
+        background: #00000050;
+        TouchArea { }
+        ImportDialog {
+            width: min(720px, parent.width - 80px);
+            height: min(640px, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    if root.att-open: Rectangle {
+        background: #00000040;
+        TouchArea { clicked => { root.att-open = false; } }
+        panel := AttachmentsPanel {
+            x: parent.width - self.width;
+            width: min(460px, parent.width - 120px);
+            height: parent.height;
+            title: root.att-title;
+            subtitle: root.att-subtitle;
+            rows: root.att-rows;
+            message: root.att-message;
+            preview: root.preview;
+            select(id) => { root.preview-select(id); }
+            init => { self.focus-panel(); }
+            close => { root.att-open = false; }
+            add => { root.att-add(); }
+            paste => { root.att-paste(); }
+            open-file(id) => { root.preview-open(id); }
+            delete(id) => { root.att-delete(id); }
+        }
+    }
+}

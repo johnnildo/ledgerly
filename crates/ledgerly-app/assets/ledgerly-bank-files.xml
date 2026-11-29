@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Bank exports Ledgerly imports. Without this they read as text/plain, so no app can be
+     their default. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ofx">
+    <comment>Bank statement (OFX)</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ofx"/>
+    <glob pattern="*.OFX"/>
+    <magic priority="60">
+      <match type="string" value="OFXHEADER" offset="0:64"/>
+    </magic>
+  </mime-type>
+  <mime-type type="application/vnd.intu.qfx">
+    <comment>Bank statement (QFX)</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.qfx"/>
+    <glob pattern="*.QFX"/>
+    <glob pattern="*.qbo"/>
+    <glob pattern="*.QBO"/>
+  </mime-type>
+</mime-info>

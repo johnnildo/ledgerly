@@ -1,0 +1,1040 @@
+//! `ledgerly-app --screenshots <dir>`: renders the app with Slint's software renderer, without
+//! a display, drives every page and writes PNGs plus timings. It works on the made-up household
+//! of `demo.rs` in a temporary folder, so it needs no data of yours and never touches it.
+//! Used to check the UI over SSH; how scrolling feels still has to be judged on a real screen.
+
+use crate::{AppWindow, BillsUi, BudgetUi, CashflowUi, ImportUi, ReportsUi, SettingsUi, SplitUi};
+use crate::controller::{Shared, build};
+use anyhow::{Context, Result, ensure};
+use ledgerly_core::TRANSFER;
+use slint::Rgb8Pixel;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
+use std::{path::Path, rc::Rc, time::{Duration, Instant}};
+
+const W: u32 = 1280;
+const H: u32 = 800;
+
+pub(crate) struct Headless {
+    pub(crate) window: Rc<MinimalSoftwareWindow>,
+    pub(crate) start: Instant,
+}
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
+pub(crate) fn render(window: &MinimalSoftwareWindow, path: Option<&Path>) -> Result<Duration> {
+    slint::platform::update_timers_and_animations();
+    window.request_redraw();
+    let (w, h) = (window.size().width, window.size().height);
+    let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; (w * h) as usize];
+    let start = Instant::now();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, w as usize);
+    });
+    let took = start.elapsed();
+    if let Some(path) = path {
+        let bytes: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::save_buffer(path, &bytes, w, h, image::ColorType::Rgb8).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(took)
+}
+
+fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    slint::platform::update_timers_and_animations();
+}
+
+fn press(window: &MinimalSoftwareWindow, key: Key) {
+    window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    slint::platform::update_timers_and_animations();
+}
+
+fn type_text(window: &MinimalSoftwareWindow, text: &str) {
+    for ch in text.chars() {
+        let s: slint::SharedString = ch.to_string().into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: s.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: s });
+    }
+    slint::platform::update_timers_and_animations();
+}
+
+/// Categories (not headers) the picker shows now.
+fn picker_categories(app: &AppWindow) -> Vec<String> {
+    app.get_picker_rows().iter().filter(|r| !r.is_group).map(|r| r.full.to_string()).collect()
+}
+
+fn ms(d: Duration) -> String {
+    format!("{:.1} ms", d.as_secs_f64() * 1000.0)
+}
+
+fn category(state: &Shared, name: &str) -> Option<(i64, i64, bool)> {
+    state.borrow().db.categories().ok()?.into_iter().find(|c| c.name == name).map(|c| (c.id, c.tx_count, c.archived))
+}
+
+fn dropdown_has(state: &Shared, name: &str) -> bool {
+    state.borrow().picker.contains(name)
+}
+
+pub fn run(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let work = std::env::temp_dir().join(format!("ledgerly-headless-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let copy = crate::demo::create(&work)?;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    window.set_size(PhysicalSize::new(W, H));
+    slint::platform::set_platform(Box::new(Headless { window: window.clone(), start: Instant::now() }))
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    let att_dir = work.join("attachments");
+    let _ = std::fs::remove_dir_all(&att_dir);
+    let (app, state) = build(&copy, &att_dir)?;
+    app.set_theme_override(2);
+    ensure!(app.get_page() == 4 && app.global::<BudgetUi>().get_rows().row_count() > 0, "the app must open on a filled Budget page");
+    // The checks below start on the Register.
+    app.set_page(0);
+    app.show()?;
+    let shot = |name: &str| render(&window, Some(&dir.join(name)));
+
+    println!("01 initial (dark): render {} | {} | {}", ms(shot("01-initial.png")?), app.get_subtitle(), app.get_perf());
+
+    // Scroll through the whole list in big jumps: worst case for a virtualised list.
+    let mut worst = Duration::ZERO;
+    let rows = state.borrow().register.model_len();
+    for step in 1..=40 {
+        app.set_list_viewport_y(-(50.0 * (rows as f32) * step as f32 / 40.0));
+        worst = worst.max(render(&window, None)?);
+    }
+    app.set_list_viewport_y(-(50.0 * rows as f32 / 2.0));
+    println!("02 scroll: 40 jumps across {rows} rows, worst frame {}; mid-list {}", ms(worst), ms(shot("02-scrolled-middle.png")?));
+    app.set_list_viewport_y(0.0);
+
+    app.invoke_filter_changed("city hydro".into());
+    println!("03 filter 'city hydro': render {} | {} shown, in {} out {} net {} | {}", ms(shot("03-filter.png")?), app.get_shown(), app.get_stat_in(), app.get_stat_out(), app.get_stat_net(), app.get_perf());
+    app.invoke_sort_by(5);
+    println!("04 sort by amount: render {} | {}", ms(shot("04-sort-amount.png")?), app.get_perf());
+
+    // The window reports where row 1 and its category cell are.
+    let (row_x, first_row_y, category_x) = (app.get_probe_row_x(), app.get_probe_row_y(), app.get_probe_category_x());
+    click(&window, row_x, first_row_y);
+    ensure!(app.get_selected() == 0, "clicking row 1 selected {}", app.get_selected());
+    // The category picker: a click on the pill opens it with the search box focused.
+    let category_before = state.borrow().register.category_at(0).unwrap_or_default();
+    // A linked transfer opens on "Transfer…", which leads to its account.
+    let before = {
+        let st = state.borrow();
+        let tx = st.register.tx_at(0).context("no first row")?;
+        if st.register.link_of(&tx.id).is_some() { TRANSFER.to_string() } else { tx.category.clone() }
+    };
+    click(&window, category_x, first_row_y);
+    ensure!(app.get_picker_open(), "clicking the category did not open the picker");
+    let highlighted = app.get_picker_rows().row_data(app.get_picker_highlight() as usize).context("nothing highlighted")?;
+    ensure!(highlighted.full == before && highlighted.current, "picker opened on {:?}, not on {before:?}", highlighted.full);
+    println!("05 picker open on {before:?}: render {} | {} categories", ms(shot("05-picker-open.png")?), picker_categories(&app).len());
+
+    type_text(&window, "insur");
+    let matches = picker_categories(&app);
+    ensure!(!matches.is_empty() && matches.iter().all(|n| n.to_lowercase().contains("insur")), "typing 'insur' left {matches:?}");
+    let first = app.get_picker_highlight();
+    press(&window, Key::DownArrow);
+    ensure!(app.get_picker_highlight() != first || matches.len() == 1, "Down did not move the highlight");
+    println!("   typed 'insur': {matches:?} | render {}", ms(shot("05b-picker-filtered.png")?));
+    press(&window, Key::Escape);
+    ensure!(!app.get_picker_open(), "Escape did not close the picker");
+    ensure!(state.borrow().register.category_at(0).unwrap_or_default() == category_before, "closing the picker changed the category");
+
+    click(&window, category_x, first_row_y);
+    type_text(&window, "bills life");
+    press(&window, Key::Return);
+    let after = state.borrow().register.category_at(0).unwrap_or_default();
+    ensure!(!app.get_picker_open() && after == "Bills:Life Insurance", "typing 'bills life' + Enter filed it under {after:?}");
+    println!("06 category edit by typing 'bills life' + Enter: {before:?} -> {after:?}");
+
+    // The X at the end of a text box clears it, and the filter with it.
+    app.set_reg_search("hydro".into());
+    app.invoke_filter_changed("hydro".into());
+    let filtered = state.borrow().register.model_len();
+    shot("06a-search-clear.png")?;
+    let (clear_x, clear_y) = (app.get_probe_search_clear_x(), app.get_probe_search_clear_y());
+    click(&window, clear_x, clear_y);
+    ensure!(app.get_reg_search().is_empty() && state.borrow().register.model_len() > filtered, "the X did not clear the search");
+    println!("06a search X: cleared, {} rows again", state.borrow().register.model_len());
+
+    // Importing a bank file: an unknown bank account asks which account it is, then the list of
+    // what is new; the same file again has nothing to import; a broken file says so.
+    let ofx_dir = work.join("ofx");
+    std::fs::create_dir_all(&ofx_dir)?;
+    let ofx = ofx_dir.join("statement.qfx");
+    std::fs::write(&ofx, "OFXHEADER:100
+
+<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM><BANKID>1<ACCTID>HEADLESS-0001<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261118<TRNAMT>-12.34<FITID>0009001<NAME>Headless Coffee<MEMO>test</STMTTRN><STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261117<TRNAMT>100.00<FITID>0009002<NAME>Headless Refund</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>87.66<DTASOF>20261118</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>")?;
+    let broken = ofx_dir.join("broken.ofx");
+    std::fs::write(&broken, "not a bank file")?;
+    let imp = app.global::<ImportUi>();
+    let before_rows = state.borrow().register.transactions().count();
+    crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone(), broken.clone()]);
+    ensure!(imp.get_open() && imp.get_step() == 0, "an unknown bank account should ask for the account (step {})", imp.get_step());
+    println!("35 import, unknown account: {} | {} | render {}", imp.get_file_name(), imp.get_about(), ms(shot("35-import-account.png")?));
+    let target = imp.get_accounts().iter().position(|a| a == "Sam").context("no Sam account to import into")?;
+    imp.set_account_index(target as i32);
+    imp.invoke_account_chosen();
+    ensure!(imp.get_step() == 1 && imp.get_lines().row_count() == 2, "expected 2 new transactions, step {}", imp.get_step());
+    println!("   preview: {} | {} | render {}", imp.get_summary(), imp.get_balance_check(), ms(shot("35b-import-preview.png")?));
+    imp.invoke_confirm();
+    ensure!(state.borrow().register.transactions().count() == before_rows + 2, "the import did not add 2 rows");
+    ensure!(imp.get_open() && imp.get_step() == 2, "the broken file should come next");
+    println!("   imported: {} | next: {}", app.get_shown(), imp.get_message());
+    imp.invoke_skip();
+    ensure!(!imp.get_open(), "the dialog should close after the last file");
+    crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone()]);
+    ensure!(imp.get_step() == 1 && imp.get_lines().row_count() == 0, "the same file again should have nothing to import");
+    println!("   again: {} | render {}", imp.get_summary(), ms(shot("35c-import-nothing.png")?));
+    imp.invoke_skip();
+    std::fs::remove_dir_all(&ofx_dir)?;
+
+    // A Splitwise export: no ids, so its lines are matched to the account's rows; the newest
+    // row is there already, a later line is new, and the total balance checks the result.
+    let csv_dir = work.join("csv");
+    std::fs::create_dir_all(&csv_dir)?;
+    let shared = "Casey";
+    let (last, now) = {
+        let st = state.borrow();
+        let last = st.register.transactions().filter(|t| t.account == shared && t.amount_cents != 0).max_by(|a, b| a.date.cmp(&b.date)).cloned().context("no Casey rows")?;
+        let now = st.db.accounts()?.into_iter().find(|a| a.name == shared).context("no Casey")?.balance_cents;
+        (last, now)
+    };
+    let cents = |c: i64| format!("{}{}.{:02}", if c < 0 { "-" } else { "" }, c.abs() / 100, c.abs() % 100);
+    let csv = csv_dir.join("casey-and-me_2026-11-27_export.csv");
+    std::fs::write(
+        &csv,
+        format!(
+            "Date,Description,Category,Cost,Currency,Me Myself,Casey\n\n{},\"{}\",General,{},CAD,{},{}\n2099-01-02,Headless pizza,Dining out,24.68,CAD,12.34,-12.34\n\n2099-01-02,Total balance, , ,CAD,{},{}\n",
+            last.date, last.payee.replace('"', ""), cents(last.amount_cents.abs() * 2), cents(last.amount_cents), cents(-last.amount_cents),
+            cents(now + 1_234), cents(-(now + 1_234)),
+        ),
+    )?;
+    app.global::<ImportUi>().invoke_files_opened(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(csv.to_string_lossy().as_ref())])));
+    ensure!(imp.get_open() && imp.get_step() == 0, "an unknown group should ask for the account (step {}) {}", imp.get_step(), imp.get_message());
+    let target = imp.get_accounts().iter().position(|a| a == shared).context("no Casey account offered")?;
+    imp.set_account_index(target as i32);
+    imp.invoke_account_chosen();
+    ensure!(imp.get_step() == 1 && imp.get_lines().row_count() == 1 && imp.get_balance_ok(), "expected 1 new line and a matching total: {} | {}", imp.get_summary(), imp.get_balance_check());
+    println!("35d Splitwise export: {} | {} | render {}", imp.get_summary(), imp.get_balance_check(), ms(shot("35d-splitwise-csv.png")?));
+    imp.invoke_confirm();
+    let after = state.borrow().db.accounts()?.into_iter().find(|a| a.name == shared).context("no Casey")?.balance_cents;
+    ensure!(after == now + 1_234 && !imp.get_open(), "the export did not add the new line: {}", imp.get_message());
+    app.global::<ImportUi>().invoke_files_opened(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(csv.to_string_lossy().as_ref())])));
+    ensure!(imp.get_step() == 1 && imp.get_lines().row_count() == 0, "the group's account is remembered and nothing is new the second time: {}", imp.get_summary());
+    println!("   {} | again: {}", app.get_shown(), imp.get_summary());
+    imp.invoke_skip();
+    std::fs::remove_dir_all(&csv_dir)?;
+
+    // The sidebar's accounts on the Register: one account, then a second ticked, then all.
+    let total = state.borrow().register.model_len();
+    let side: Vec<String> = app.get_side_accounts().iter().map(|a| a.name.to_string()).collect();
+    ensure!(app.get_side_all() && side.len() >= 2, "sidebar accounts: {side:?}");
+    let (first, second) = (side[0].clone(), side[1].clone());
+    app.invoke_side_account_only(first.as_str().into());
+    let only_first = state.borrow().register.model_len();
+    ensure!(!app.get_side_all() && (0..only_first).all(|i| state.borrow().register.tx_at(i).is_some_and(|t| t.account == first)), "picking {first} showed other accounts");
+    println!("06c sidebar: {first} only: {only_first} rows | render {}", ms(shot("06c-side-accounts.png")?));
+    app.invoke_side_account_toggle(second.as_str().into());
+    let both = state.borrow().register.model_len();
+    ensure!(both > only_first && app.get_side_accounts().iter().filter(|a| a.picked).count() == 2, "ticking {second} did not add it");
+    app.invoke_side_accounts_all();
+    ensure!(state.borrow().register.model_len() == total && app.get_side_all(), "All accounts did not show everything");
+    println!("   + {second}: {both} rows; all: {total}");
+
+    // Uncategorised: the count in the sidebar and the filter beside the search.
+    app.set_reg_search("".into());
+    app.invoke_filter_changed("".into());
+    let flagged = app.get_uncategorised_count();
+    app.set_reg_uncategorised_only(true);
+    app.invoke_reg_uncategorised_toggled();
+    let shown = state.borrow().register.model_len();
+    ensure!(shown == flagged as usize && (0..shown).all(|i| state.borrow().register.tx_at(i).is_some_and(|t| t.category_id.is_none() && t.amount_cents != 0)), "the filter shows {shown} rows, the count says {flagged}");
+    println!("06b uncategorised: {flagged} flagged, {shown} shown | render {}", ms(shot("06b-uncategorised.png")?));
+    if let Some(row) = (0..shown).find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| t.amount_cents != 0)) {
+        app.invoke_category_picked(row as i32, "Bills:Internet".into());
+        ensure!(app.get_uncategorised_count() == flagged - 1, "categorising did not lower the count");
+        println!("   filed one under Bills:Internet: {} left", app.get_uncategorised_count());
+    }
+    app.set_reg_uncategorised_only(false);
+    app.invoke_reg_uncategorised_toggled();
+    // "No category" in the picker clears a row's category, and putting it back restores it.
+    let cleared = (0..state.borrow().register.model_len())
+        .find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| !t.category.is_empty() && t.category != TRANSFER && dropdown_has(&state, &t.category)))
+        .context("no categorised row")?;
+    let before = state.borrow().register.tx_at(cleared).cloned().context("row")?;
+    app.invoke_category_picked(cleared as i32, "".into());
+    let now = state.borrow().register.by_id().get(before.id.as_str()).map(|t| t.category.clone());
+    ensure!(now.as_deref() == Some(""), "No category did not clear it: {now:?}");
+    let at = state.borrow().register.visible_index_of(&before.id).context("row gone")?;
+    app.invoke_category_picked(at as i32, before.category.clone().into());
+    println!("   No category, then back to {}: {}", before.category, app.get_uncategorised_count());
+    // Hovering a category shows the × that clears it.
+    app.set_list_viewport_y(0.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(app.get_probe_category_x(), app.get_probe_row_y()) });
+    println!("   hover shows the clear × | render {}", ms(shot("06b2-chip-clear.png")?));
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(1.0, 1.0) });
+
+    // Edit: change the memo and the amount of a row, then put them back.
+    app.invoke_filter_changed("".into());
+    let target = (0..state.borrow().register.model_len())
+        .find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| t.amount_cents < 0 && state.borrow().register.link_of(&t.id).is_none()))
+        .context("no row to edit")?;
+    let original = state.borrow().register.tx_at(target).cloned().context("row")?;
+    app.invoke_edit_start(target as i32);
+    ensure!(app.get_edit_open() && app.get_edit_payee() == original.payee.as_str(), "the edit dialog did not open on the row");
+    app.set_edit_memo("edited in the headless check".into());
+    app.set_edit_amount("−1.23".into());
+    println!("06k edit: {} | render {}", app.get_edit_about(), ms(shot("06k-edit.png")?));
+    app.invoke_edit_save();
+    let saved = state.borrow().register.by_id().get(original.id.as_str()).map(|t| (t.memo.clone(), t.amount_cents));
+    ensure!(!app.get_edit_open() && saved == Some(("edited in the headless check".to_string(), -123)), "the edit was not saved: {saved:?} {}", app.get_edit_message());
+    let at = state.borrow().register.visible_index_of(&original.id).context("edited row not listed")?;
+    app.invoke_edit_start(at as i32);
+    app.set_edit_date("18/11".into());
+    app.invoke_edit_save();
+    ensure!(app.get_edit_open() && !app.get_edit_message().is_empty(), "a bad date must be refused");
+    app.set_edit_date(original.date.as_str().into());
+    app.set_edit_memo(original.memo.as_str().into());
+    app.set_edit_amount(format!("{}", original.amount_cents as f64 / 100.0).into());
+    app.invoke_edit_save();
+    let back = state.borrow().register.by_id().get(original.id.as_str()).map(|t| (t.memo.clone(), t.amount_cents));
+    ensure!(back == Some((original.memo.clone(), original.amount_cents)), "putting the row back failed: {back:?}");
+    println!("   saved and put back: {}", app.get_shown());
+
+    // New transaction typed by hand, then split by category: 10.27, and the rest.
+    app.invoke_filter_changed("".into());
+    app.set_selected(-1);
+    app.invoke_new_start();
+    ensure!(app.get_edit_open() && app.get_edit_new(), "the new-transaction dialog did not open");
+    let account = app.get_edit_accounts().row_data(app.get_edit_account_index().max(0) as usize).context("no account offered")?.to_string();
+    app.set_edit_payee("Pool and pens".into());
+    app.set_edit_amount("-31.26".into());
+    println!("06m new transaction in {account} | render {}", ms(shot("06m-new.png")?));
+    let balance = |state: &Shared| -> Result<i64> {
+        Ok(state.borrow().db.accounts()?.into_iter().find(|a| a.name == account).context("account")?.balance_cents)
+    };
+    let before = balance(&state)?;
+    app.invoke_edit_save();
+    ensure!(!app.get_edit_open(), "not added: {}", app.get_edit_message());
+    let row = usize::try_from(app.get_selected()).context("the new row is not selected")?;
+    let new_id = state.borrow().register.tx_at(row).context("row")?.id.clone();
+    ensure!(new_id.starts_with("manual:") && balance(&state)? == before - 3_126, "the new row is not in {account}");
+    println!("   {}", app.get_shown());
+    let cats: Vec<String> = state.borrow().register.active_names().into_iter().filter(|n| !ledgerly_core::is_built_in(n)).take(2).collect();
+    ensure!(cats.len() == 2, "two categories needed");
+    app.invoke_parts_start(row as i32);
+    ensure!(app.get_parts_open() && app.get_parts_rows().row_count() == 2, "the split dialog did not open with two lines");
+    app.invoke_parts_category_picked(0, cats[0].as_str().into());
+    app.invoke_parts_amount_edited(0, "10.27".into());
+    let rest = app.get_parts_rows().row_data(1).context("second line")?.amount.to_string();
+    ensure!(rest == "20.99", "the last line takes the rest: {rest}");
+    app.set_parts_line(1);
+    app.invoke_picker_opened();
+    ensure!(!picker_categories(&app).iter().any(|c| c.starts_with(TRANSFER) || c.is_empty()), "a line offers categories only");
+    app.set_parts_line(-1);
+    app.invoke_parts_category_picked(1, cats[1].as_str().into());
+    ensure!(app.get_parts_left_ok(), "the lines should add up: {}", app.get_parts_left());
+    println!("06n split: {} | render {}", app.get_parts_left(), ms(shot("06n-split.png")?));
+    app.invoke_parts_save();
+    ensure!(!app.get_parts_open(), "not split: {}", app.get_parts_message());
+    let parts: Vec<i64> = state.borrow().db.split_parts(&new_id)?.iter().map(|p| p.amount_cents).collect();
+    ensure!(parts == [-1_027, -2_099] && balance(&state)? == before - 3_126, "split parts {parts:?}, balance unchanged");
+    println!("   {}", app.get_shown());
+    // A part opens the whole split; taking it apart leaves the row uncategorised.
+    let part = state.borrow().register.visible_index_of(&format!("split:{new_id}:1")).context("part not listed")?;
+    app.invoke_parts_start(part as i32);
+    ensure!(app.get_parts_open() && app.get_parts_existing() && app.get_parts_rows().row_count() == 2, "the part did not open its split");
+    app.invoke_parts_unsplit();
+    ensure!(state.borrow().db.split_parts(&new_id)?.is_empty() && balance(&state)? == before - 3_126, "unsplit failed: {}", app.get_parts_message());
+    let at = state.borrow().register.visible_index_of(&new_id).context("typed row gone")?;
+    app.invoke_delete_start(at as i32);
+    app.invoke_delete_confirmed();
+    ensure!(balance(&state)? == before, "the typed row was not deleted: {}", app.get_del_message());
+
+    // Delete: right-click menu item, confirmation, the row is gone.
+    app.invoke_filter_changed("".into());
+    let before = state.borrow().register.model_len();
+    let victim = (0..before).find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| t.amount_cents != 0)).context("no row to delete")?;
+    let victim_id = state.borrow().register.tx_at(victim).context("row")?.id.clone();
+    app.invoke_delete_start(victim as i32);
+    ensure!(app.get_del_open() && app.get_del_title().starts_with("Delete"), "the delete confirmation did not open");
+    println!("06g delete confirmation: {} | {} | render {}", app.get_del_title(), app.get_del_detail(), ms(shot("06g-delete.png")?));
+    app.invoke_delete_confirmed();
+    ensure!(!app.get_del_open() && state.borrow().register.model_len() == before - 1, "delete did not remove the row: {}", app.get_del_message());
+    ensure!(state.borrow().register.visible_index_of(&victim_id).is_none(), "the deleted row is still listed");
+    println!("   {}", app.get_shown());
+
+    // Transfers: the pairing on opening linked the history; link a row by hand, jump to its other
+    // side, and undo it with another category.
+    let links = state.borrow().db.transfer_links()?.len();
+    ensure!(links > 0, "opening should have paired the existing transfers");
+    app.invoke_filter_changed("transfer".into());
+    println!("06h transfers: {links} rows linked | render {}", ms(shot("06h-transfers.png")?));
+    app.invoke_filter_changed("".into());
+    let pick = (0..state.borrow().register.model_len())
+        .find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| t.amount_cents < 0 && t.category != TRANSFER && !t.category.is_empty() && dropdown_has(&state, &t.category) && state.borrow().register.link_of(&t.id).is_none()))
+        .context("no row to make a transfer")?;
+    let tx = state.borrow().register.tx_at(pick).cloned().context("row")?;
+    // An account with possible other sides, so the dialog that asks is exercised too.
+    let others: Vec<String> = state.borrow().db.accounts()?.into_iter().filter(|a| !a.archived && a.name != tx.account).map(|a| a.name).collect();
+    let target = others
+        .iter()
+        .find(|a| state.borrow().db.transfer_candidates(&tx.id, a).is_ok_and(|c| !c.is_empty()))
+        .or(others.first())
+        .cloned()
+        .context("no other account")?;
+    app.set_selected(pick as i32);
+    app.invoke_picker_opened();
+    // "Transfer…" leads to the accounts.
+    app.set_picker_transfer_mode(true);
+    app.invoke_picker_transfer_step();
+    ensure!(app.get_picker_rows().iter().any(|r| r.full.as_str() == format!("{}{target}", crate::picker::TRANSFER_TO)), "the picker does not offer a transfer with {target}");
+    app.set_picker_open(true);
+    println!("   Transfer… step | render {}", ms(shot("06j-transfer-step.png")?));
+    app.set_picker_open(false);
+    app.set_picker_transfer_mode(false);
+    app.invoke_category_picked(pick as i32, format!("{}{target}", crate::picker::TRANSFER_TO).into());
+    // Candidates there: the dialog asks which one; take the suggestion.
+    if app.get_link_open() {
+        ensure!(app.get_link_rows().row_count() > 0, "the link dialog is empty");
+        println!("   link dialog: {} | {} candidates | render {}", app.get_link_title(), app.get_link_rows().row_count(), ms(shot("06j2-link-dialog.png")?));
+        if app.get_link_index() < 0 {
+            app.set_link_index(0);
+        }
+        app.invoke_link_confirm();
+    }
+    let (other, account) = state.borrow().register.link_of(&tx.id).cloned().context("picking Transfer with an account did not link the row")?;
+    ensure!(account == target, "linked with {account}, not {target}");
+    println!("   {} | {}", tx.payee, app.get_shown());
+    let at = state.borrow().register.visible_index_of(&tx.id).context("the row went missing")?;
+    app.invoke_transfer_jump(at as i32);
+    let selected = state.borrow().register.tx_at(app.get_selected().max(0) as usize).map(|t| t.id.clone());
+    ensure!(selected.as_deref() == Some(other.as_str()), "the jump did not select the other side");
+    println!("   jump: {} | render {}", app.get_shown(), ms(shot("06i-transfer-jump.png")?));
+    let at = state.borrow().register.visible_index_of(&tx.id).context("the row went missing")?;
+    app.invoke_category_picked(at as i32, tx.category.clone().into());
+    ensure!(state.borrow().register.link_of(&tx.id).is_none(), "another category should undo the link");
+    if other.starts_with("transfer:") {
+        ensure!(state.borrow().register.visible_index_of(&other).is_none() && state.borrow().register.by_id().get(other.as_str()).is_none(), "the created side should go");
+    }
+    println!("   undone: {}", app.get_shown());
+
+    // Splitwise, through a stand-in: set up a group, split a row, import what Splitwise has.
+    let fake = Rc::new(FakeSplitwise::default());
+    state.borrow_mut().splitwise.api = Some(fake.clone());
+    // Unlink any group already linked, so only the stand-in's group is used.
+    for g in state.borrow().db.splitwise_groups()? {
+        state.borrow().db.set_splitwise_group(g.group_id, &g.name, &g.account, false)?;
+    }
+    crate::splitwise_ui::push_ready(&app, &state.borrow());
+    ensure!(!app.get_splitwise_ready(), "Splitwise must start switched off");
+    app.set_page(7);
+    app.invoke_page_shown(7);
+    app.global::<SettingsUi>().invoke_connect();
+    ensure!(app.global::<SettingsUi>().get_groups().row_count() == 1, "Load groups did not list the group");
+    ensure!(app.global::<SettingsUi>().get_dirty(), "a new group should make Save live");
+    app.global::<SettingsUi>().invoke_group_toggled(0);
+    app.global::<SettingsUi>().invoke_save();
+    ensure!(app.get_splitwise_ready(), "saving a group did not enable Splitwise: {}", app.global::<SettingsUi>().get_message());
+    ensure!(!app.global::<SettingsUi>().get_dirty(), "after saving, the button should say Saved");
+    println!("06c Splitwise settings: {} | render {}", app.global::<SettingsUi>().get_message(), ms(shot("06c-settings.png")?));
+    app.set_page(0);
+    app.invoke_filter_changed("".into());
+    let row = (0..state.borrow().register.model_len()).find(|&i| state.borrow().register.tx_at(i).is_some_and(|t| t.amount_cents < -1000)).context("no spending row")?;
+    let tx = state.borrow().register.tx_at(row).cloned().context("row")?;
+    {
+        let position = LogicalPosition::new(row_x, first_row_y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+        ensure!(app.get_ctx_open(), "right-click did not open the menu");
+        shot("06d-context-menu.png")?;
+        app.set_ctx_open(false);
+    }
+    app.invoke_split_start(row as i32);
+    let split = app.global::<SplitUi>();
+    ensure!(split.get_open(), "the split dialog did not open: {}", app.get_shown());
+    ensure!(split.get_date() == chrono::Local::now().date_naive().to_string().as_str(), "the split date must start as today");
+    split.set_date("18/11".into());
+    split.invoke_create();
+    ensure!(split.get_open() && split.get_message().contains("not a date"), "a bad date must be refused");
+    split.set_date(chrono::Local::now().date_naive().to_string().into());
+    split.set_message("".into());
+    println!("06e split \"{}\" {}: they owe {} | render {}", tx.payee, tx.amount_cents, split.get_their_share(), ms(shot("06e-split.png")?));
+    split.set_their_share("40%".into());
+    split.invoke_share_edited("40%".into());
+    ensure!(split.get_share_ok() && split.get_share_hint().contains("(40%)"), "a percentage should read as one: {}", split.get_share_hint());
+    split.set_description("A long description that would once have pushed the share field out of the dialog".into());
+    println!("   40%: {} | render {}", split.get_share_hint(), ms(shot("06e2-split-percent.png")?));
+    split.set_their_share("50%".into());
+    split.invoke_create();
+    ensure!(!split.get_open(), "split failed: {}", split.get_message());
+    let half = (tx.amount_cents.abs() as f64 / 2.0).round() as i64;
+    let tester = || state.borrow().db.accounts().unwrap_or_default().into_iter().find(|a| a.name == "Tester").map(|a| a.balance_cents);
+    ensure!(tester() == Some(half), "Tester holds {:?}, expected {half}", tester());
+    ensure!(fake.made.borrow()[0]["date"].as_str().is_some_and(|d| d.starts_with(&chrono::Local::now().date_naive().to_string())), "the expense must be dated today");
+    println!("   {}", app.get_shown());
+    fake.add("Groceries", 4_000);
+    app.invoke_splitwise_import();
+    let imp = app.global::<ImportUi>();
+    ensure!(imp.get_open() && imp.get_step() == 1 && imp.get_lines().row_count() == 1, "Splitwise import should offer 1 new: {} {}", imp.get_summary(), imp.get_message());
+    println!("06f Splitwise import: {} {} | render {}", imp.get_summary(), imp.get_balance_check(), ms(shot("06f-splitwise-import.png")?));
+    imp.invoke_confirm();
+    ensure!(!imp.get_open() && tester() == Some(half + 2_000), "importing did not add the expense: {:?}", tester());
+    app.invoke_splitwise_import();
+    ensure!(imp.get_lines().row_count() == 0, "a second import found more");
+    imp.invoke_skip();
+    println!("   {}; again: nothing new", app.get_shown());
+
+    // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
+    let inbox = work.join("inbox");
+    std::fs::create_dir_all(&inbox)?;
+    let photo = inbox.join("Receipt photo.png");
+    let pixels: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 64 * 4) as u8, 120, (i / 64 * 5) as u8]).collect();
+    image::save_buffer(&photo, &pixels, 64, 48, image::ColorType::Rgb8)?;
+    let pdf = inbox.join("Statement May 2023.pdf");
+    std::fs::write(&pdf, tiny_pdf("Statement, May 2023"))?;
+    // Rendered in-process; Helvetica is not in the file, so the built-in standard fonts are used.
+    let rendered = crate::preview::render_first_page(&pdf, 600).context("the PDF did not render")?;
+    std::fs::write(dir.join("22b-pdf-page.png"), &rendered)?;
+    println!("21 PDF first page rendered in-process: {} bytes of PNG", rendered.len());
+    click(&window, app.get_probe_attach_x(), first_row_y);
+    ensure!(app.get_att_open(), "the paperclip did not open the attachments panel");
+    println!("19 attachments panel (empty): render {}", ms(shot("19-attachments-empty.png")?));
+    let picked: Vec<slint::SharedString> = [&photo, &pdf].iter().map(|p| p.to_string_lossy().as_ref().into()).collect();
+    app.invoke_att_files_picked(slint::ModelRc::new(slint::VecModel::from(picked)));
+    ensure!(app.get_att_rows().row_count() == 2, "expected 2 attachments, got {}", app.get_att_rows().row_count());
+    ensure!(app.get_rows().row_data(0).is_some_and(|r| r.attachments == 2), "register row does not show 2 attachments");
+    ensure!(app.get_preview().id >= 0, "nothing previewed after adding");
+    println!("   added 2: {} | preview {:?} ({}) | render {}", app.get_att_message(), app.get_preview().name, app.get_preview().mode, ms(shot("20-attachments.png")?));
+    let second = app.get_att_rows().row_data(1).context("no second attachment")?.id;
+    app.invoke_preview_select(second);
+    println!("   preview {:?} ({}) | render {}", app.get_preview().name, app.get_preview().mode, ms(shot("20b-attachments-pdf.png")?));
+    let first = app.get_att_rows().row_data(0).context("no attachment row")?.id;
+    app.invoke_att_delete(first);
+    ensure!(app.get_att_rows().row_count() == 1 && app.get_rows().row_data(0).is_some_and(|r| r.attachments == 1), "delete did not remove one");
+    ensure!(std::fs::read_dir(&att_dir)?.flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten()).count() == 1, "deleted file still on disk");
+    println!("   deleted one: {}", app.get_att_message());
+    press(&window, Key::Escape);
+    ensure!(!app.get_att_open(), "Escape did not close the panel");
+    println!("   register with a paperclip: render {}", ms(shot("21-register-paperclip.png")?));
+
+    // Attachments page: lists everything, previews, and jumps back to the transaction.
+    app.set_page(3);
+    // The window runs `changed page` from its event loop, which a headless run does not have.
+    app.invoke_page_shown(3);
+    ensure!(app.get_all_att_rows().row_count() >= 1, "Attachments page is empty");
+    let listed = app.get_all_att_rows().row_data(0).context("no row")?;
+    app.invoke_preview_select(listed.id);
+    println!("22 attachments page: {} | preview {:?} | render {}", app.get_all_att_summary(), app.get_preview().name, ms(shot("22-attachments-page.png")?));
+    app.invoke_all_att_goto(listed.id);
+    ensure!(app.get_page() == 0 && app.get_selected() >= 0, "go to transaction did not select a register row");
+    println!("   go to transaction: register row {} selected", app.get_selected());
+    std::fs::remove_dir_all(&inbox)?;
+
+    // Categories page, grouped by parent.
+    app.invoke_filter_changed("".into());
+    app.set_page(1);
+    println!("07 categories page: render {} | {}", ms(shot("07-categories.png")?), app.get_cat_summary());
+    let groups: Vec<String> = app.get_cat_rows().iter().filter(|r| r.is_group).map(|r| r.name.to_string()).collect();
+    ensure!(app.get_cat_rows().row_data(0).is_some_and(|r| r.is_group), "list must start with a parent header");
+    ensure!(app.get_cat_rows().iter().all(|r| r.name != TRANSFER), "Transfer is built in and must not be listed");
+    ensure!(dropdown_has(&state, TRANSFER), "Transfer must stay pickable in the register");
+    println!("   parents: {groups:?}");
+    app.invoke_cat_select(0);
+    ensure!(app.get_cat_selected() == -1, "a parent header must not be selectable");
+    app.invoke_cat_select(1);
+    println!("   selecting row 2 puts {:?} in the rename field", app.get_cat_edit_name());
+
+    // Rename onto an existing name: asks first, merges on confirm.
+    let pair = [
+        ("Insurance:Life Insurance", "Bills:Life Insurance"),
+        ("Insurance:Tenant Insurance", "Housing:Tenant Insurance"),
+    ]
+    .into_iter()
+    .find_map(|(a, b)| Some((a, b, category(&state, a)?, category(&state, b)?)));
+    if let Some((from_name, into_name, (from, from_n, _), (into, into_n, _))) = pair {
+        app.invoke_cat_rename(from as i32, into_name.to_lowercase().into());
+        ensure!(app.get_cat_merge_pending(), "expected a merge question");
+        println!("08 rename onto existing: {}", app.get_cat_message());
+        ensure!(category(&state, from_name).is_some(), "nothing may change before confirming");
+        shot("08-merge-question.png")?;
+        app.invoke_cat_merge_confirm();
+        let (_, after_n, _) = category(&state, into_name).context("merge target gone")?;
+        ensure!(after_n == from_n + into_n, "merge moved {} of {}", after_n - into_n, from_n);
+        ensure!(category(&state, from_name).is_none(), "merged category still listed");
+        ensure!(!dropdown_has(&state, from_name), "merged category still in the dropdown");
+        println!("   merged: {into_name} {into_n} -> {after_n} transactions | {}", app.get_cat_message());
+        let aliases = state.borrow().db.category_aliases(into)?;
+        println!("   old names of {into_name}: {aliases:?}");
+    } else {
+        println!("08 skipped: none of the merge test pairs is present");
+    }
+
+    // Plain rename.
+    let (groceries, _, _) = category(&state, "Food:Groceries").context("Food:Groceries missing")?;
+    app.invoke_cat_rename(groceries as i32, "Food:Groceries & Household".into());
+    ensure!(dropdown_has(&state, "Food:Groceries & Household") && !dropdown_has(&state, "Food:Groceries"), "dropdown not renamed");
+    println!("09 rename: {}", app.get_cat_message());
+
+    // Archive: gone from the dropdown, transactions keep it. Uses the busiest active category
+    // other than Transfer, so the check does not depend on which categories are archived today.
+    let busiest = state
+        .borrow()
+        .db
+        .categories()?
+        .into_iter()
+        .filter(|c| !c.archived && !c.built_in && c.tx_count > 0)
+        .max_by_key(|c| c.tx_count)
+        .context("no active category with transactions")?;
+    let (target, target_n, target_name) = (busiest.id, busiest.tx_count, busiest.name);
+    ensure!(dropdown_has(&state, &target_name));
+    app.invoke_cat_set_archived(target as i32, true);
+    ensure!(!dropdown_has(&state, &target_name), "archived category still in the dropdown");
+    ensure!(category(&state, &target_name) == Some((target, target_n, true)));
+    println!("10 archive: {}", app.get_cat_message());
+    ensure!(app.get_cat_rows().iter().all(|r| r.id as i64 != target), "archived row shown while 'Show archived' is off");
+    app.set_cat_show_archived(true);
+    app.invoke_cat_refresh();
+    app.invoke_cat_filter_changed(target_name.split(':').next().unwrap_or("").to_lowercase().into());
+    println!("   show archived + filter: render {}", ms(shot("10-archived-shown.png")?));
+
+    // A transaction in an archived category still shows its name in the register.
+    app.set_page(0);
+    app.invoke_filter_changed(target_name.to_lowercase().into());
+    click(&window, row_x, first_row_y);
+    println!("11 register row in archived category: {:?} | render {}", state.borrow().register.category_at(0), ms(shot("11-archived-in-register.png")?));
+    click(&window, category_x, first_row_y);
+    ensure!(!picker_categories(&app).contains(&target_name), "archived category offered in the picker");
+    let first = picker_categories(&app).first().cloned().context("picker is empty")?;
+    press(&window, Key::Return);
+    let refiled = state.borrow().register.category_at(0).unwrap_or_default();
+    ensure!(refiled == first, "Enter filed it under {refiled:?}, expected the first category {first:?}");
+    println!("   picker skips the archived category; Enter refiled it to {refiled:?}");
+
+    app.set_page(1);
+    app.invoke_cat_set_archived(target as i32, false);
+    ensure!(dropdown_has(&state, &target_name));
+    println!("12 unarchive: {}", app.get_cat_message());
+
+    app.invoke_cat_add("Housing:Parking".into());
+    ensure!(dropdown_has(&state, "Housing:Parking"));
+    app.invoke_cat_add("housing:parking".into());
+    println!("13 add: duplicate refused with {:?}", app.get_cat_message());
+    // Delete a category: confirmation first, then its transactions are uncategorised.
+    app.invoke_cat_add("Testing:Delete me".into());
+    let doomed = state.borrow().db.categories()?.into_iter().find(|c| c.name == "Testing:Delete me").context("added category missing")?.id;
+    app.invoke_cat_delete_start(doomed as i32);
+    ensure!(app.get_cat_delete_pending() && app.get_cat_message().starts_with("Delete"), "delete should ask first: {}", app.get_cat_message());
+    app.invoke_cat_delete_confirm();
+    ensure!(!app.get_cat_delete_pending() && !dropdown_has(&state, "Testing:Delete me"), "the category was not deleted: {}", app.get_cat_message());
+    println!("13b delete: {}", app.get_cat_message());
+
+    // Accounts page: balances, archive / unarchive, totals.
+    app.set_page(2);
+    println!("15 accounts page: render {} | {} | assets {} debts {} net {}", ms(shot("15-accounts.png")?), app.get_acc_summary(), app.get_acc_assets(), app.get_acc_debts(), app.get_acc_net());
+    let casey = state.borrow().db.accounts()?.into_iter().find(|a| a.name == "Casey").context("no Casey account")?;
+    // Splitwise's balance; the Sheet still holds a 2-Nov payment deleted in Splitwise (excluded by an override).
+    println!("   Casey balance {} (real data: it moves with every Splitwise import)", casey.balance_cents);
+    let open = |zero: bool| -> Result<ledgerly_core::Account> {
+        state
+            .borrow()
+            .db
+            .accounts()?
+            .into_iter()
+            .filter(|a| !a.archived && a.tx_count > 0 && (a.balance_cents == 0) == zero)
+            .min_by(|a, b| a.last_date.cmp(&b.last_date))
+            .context("no such open account")
+    };
+    let busy = open(false)?;
+    let before_refusal = state.borrow().accounts.totals();
+    app.invoke_acc_set_archived(busy.id as i32, true);
+    ensure!(state.borrow().accounts.totals() == before_refusal, "an account with a balance was archived");
+    ensure!(app.get_acc_message_warning(), "refusal not shown as a warning");
+    println!("16 archive {:?} refused: {} | render {}", busy.name, app.get_acc_message(), ms(shot("16-archive-refused.png")?));
+    // Every account at 0.00 may already be archived: reopen one first.
+    if open(true).is_err() {
+        let parked = state.borrow().db.accounts()?.into_iter().find(|a| a.archived && a.balance_cents == 0 && a.tx_count > 0).context("no account at 0.00")?;
+        app.invoke_acc_set_archived(parked.id as i32, false);
+    }
+    let net_before = state.borrow().accounts.totals();
+    let stale = open(true)?;
+    app.invoke_acc_set_archived(stale.id as i32, true);
+    let net_after = state.borrow().accounts.totals();
+    ensure!(net_after.archived == net_before.archived + 1, "archiving {} at $0.00 failed", stale.name);
+    ensure!(net_after.assets + net_after.debts == net_before.assets + net_before.debts, "archiving at $0.00 changed the totals");
+    ensure!(app.get_acc_rows().iter().all(|r| r.id as i64 != stale.id || r.is_group), "archived account still listed");
+    ensure!(state.borrow().register.model_len() > 0 && state.borrow().db.all_transactions()?.iter().any(|t| t.account == stale.name), "archived account lost its transactions");
+    println!("   archive {:?} at $0.00: {} | net {}", stale.name, app.get_acc_message(), app.get_acc_net());
+    app.set_acc_show_archived(true);
+    app.invoke_acc_refresh();
+    println!("   show archived: render {}", ms(shot("16-accounts-archived.png")?));
+    app.invoke_acc_set_archived(stale.id as i32, false);
+    ensure!(state.borrow().accounts.totals() == net_before, "unarchiving did not restore the totals");
+    println!("17 unarchive: {}", app.get_acc_message());
+    app.set_acc_show_archived(false);
+    app.invoke_acc_refresh();
+
+    // Sorting: by name A to Z, then by balance biggest first.
+    let first_account = |app: &AppWindow| app.get_acc_rows().iter().find(|r| !r.is_group).map(|r| r.name.to_string()).unwrap_or_default();
+    let open: Vec<ledgerly_core::Account> = state.borrow().db.accounts()?.into_iter().filter(|a| !a.archived).collect();
+    app.invoke_acc_sort_by(1);
+    let by_name = open.iter().map(|a| a.name.clone()).min_by_key(|n| n.to_lowercase()).unwrap_or_default();
+    ensure!(first_account(&app) == by_name, "sorted by name, first is {:?} not {by_name:?}", first_account(&app));
+    app.invoke_acc_sort_by(2);
+    let richest = open.iter().max_by_key(|a| a.balance_cents).map(|a| a.name.clone()).unwrap_or_default();
+    ensure!(first_account(&app) == richest, "sorted by balance, first is {:?} not {richest:?}", first_account(&app));
+    println!("18 sort by name starts with {by_name:?}; by balance with {richest:?} | render {}", ms(shot("18-accounts-by-balance.png")?));
+    app.invoke_acc_sort_by(0);
+
+    // Budget: this month with the Sheet's plans, a plan typed in, notes, filling, the year.
+    app.set_page(4);
+    app.invoke_page_shown(4);
+    let ui = app.global::<BudgetUi>();
+    ensure!(ui.get_rows().row_count() > 10, "budget month has {} rows", ui.get_rows().row_count());
+    let stats: Vec<String> = ui.get_stats().iter().map(|s| format!("{} {} ({})", s.label, s.value, s.note)).collect();
+    println!("23 budget {}: {} | {stats:?} | render {}", ui.get_title(), ui.get_subtitle(), ms(shot("23-budget-month.png")?));
+    // An earlier step renamed Groceries.
+    let row = |name: &str| ui.get_rows().iter().find(|r| !r.is_group && r.name.starts_with(name));
+    let groceries = row("Groceries").context("no Groceries row")?;
+    println!("   Groceries: planned {} actual {} left {}", groceries.plan, groceries.actual, groceries.left);
+    ui.invoke_plan_edited(groceries.id, "800".into());
+    let after = row("Groceries").context("Groceries gone")?;
+    ensure!(after.plan == "$800.00", "typed 800, plan shows {:?}", after.plan);
+    ui.invoke_open_detail(groceries.id);
+    ensure!(ui.get_detail_open(), "the side panel did not open");
+    let suggestions: Vec<String> = ui.get_detail_suggestions().iter().map(|s| format!("{} {}", s.label, s.value)).collect();
+    println!("   panel: {} | {} transactions | suggestions {suggestions:?}", ui.get_detail_summary(), ui.get_detail_lines().row_count());
+    ui.set_detail_note("Costco stock-up before the trip".into());
+    ui.invoke_save_note(ui.get_detail_note());
+    ensure!(row("Groceries").is_some_and(|r| r.note == "Costco stock-up before the trip"), "note not saved");
+    println!("   note saved | render {}", ms(shot("24-budget-detail.png")?));
+    ui.invoke_plan_edited(groceries.id, groceries.plan.clone());
+    ui.invoke_open_month_note();
+    println!("   month note panel: {} | {} over plan | render {}", ui.get_detail_summary(), ui.get_detail_lines().row_count(), ms(shot("24b-budget-month-note.png")?));
+    ui.set_detail_open(false);
+
+    // Months side by side: as many as fit (two at this window size), plans typed in any of them.
+    ui.invoke_fit_changed(2);
+    ui.invoke_set_view(2);
+    let heads: Vec<String> = ui.get_month_heads().iter().map(|h| h.to_string()).collect();
+    ensure!(heads.len() == 2 && ui.get_rows().iter().any(|r| r.months.row_count() == 2), "Months view shows {heads:?}");
+    let g = row("Groceries").context("no Groceries row")?;
+    let before = g.months.row_data(1).context("no second block")?.plan;
+    ui.invoke_plan_edited_at(1, g.id, "765".into());
+    ensure!(row("Groceries").and_then(|r| r.months.row_data(1)).is_some_and(|c| c.plan == "$765.00"), "plan typed in the second block did not stick");
+    ui.invoke_plan_edited_at(1, g.id, before.clone());
+    println!("23c months view {heads:?}: render {}", ms(shot("23c-budget-months.png")?));
+    ui.invoke_fit_changed(3);
+    ui.invoke_set_view(3);
+    let years: Vec<String> = ui.get_month_heads().iter().map(|h| h.to_string()).collect();
+    ensure!(years.first().is_some_and(|y| y.parse::<i32>().is_ok()) && years.windows(2).all(|w| w[0] > w[1]), "Years view shows {years:?}");
+    println!("23d years view {years:?} | {:?} | render {}", ui.get_subtitle(), ms(shot("23d-budget-years.png")?));
+    ui.invoke_fit_changed(2);
+    ui.invoke_set_view(0);
+
+    // Order: drag rows by their handle (the drop is worked out from the distance moved).
+    let rows_now = || -> Vec<crate::BudgetRow> { ui.get_rows().iter().collect() };
+    let at = |rows: &[crate::BudgetRow], f: &dyn Fn(&crate::BudgetRow) -> bool| rows.iter().position(|r| f(r));
+    let height = |r: &crate::BudgetRow| if r.is_group { 40.0 } else { 48.0 };
+    let distance = |rows: &[crate::BudgetRow], from: usize, to: usize| -> f32 {
+        if to > from { rows[from + 1..=to].iter().map(height).sum::<f32>() - 4.0 } else { -rows[to..from].iter().map(height).sum::<f32>() + 4.0 }
+    };
+    let rows = rows_now();
+    let restaurants = at(&rows, &|r| !r.is_group && r.name == "Restaurants").context("no Restaurants")?;
+    let groceries = at(&rows, &|r| !r.is_group && r.name.starts_with("Groceries")).context("no Groceries")?;
+    ui.invoke_dropped(restaurants as i32, distance(&rows, restaurants, groceries));
+    let rows = rows_now();
+    ensure!(
+        at(&rows, &|r| r.name == "Restaurants") < at(&rows, &|r| r.name.starts_with("Groceries")),
+        "dragging Restaurants above Groceries did not reorder"
+    );
+    let food = at(&rows, &|r| r.is_group && r.name == "Food").context("no Food header")?;
+    let first_group = at(&rows, &|r| r.is_group && r.draggable).context("no movable group")?;
+    let first_name = rows[first_group].name.to_string();
+    ui.invoke_dropped(food as i32, distance(&rows, food, first_group));
+    let groups: Vec<String> = rows_now().iter().filter(|r| r.is_group).map(|r| r.name.to_string()).collect();
+    ensure!(groups.iter().position(|g| g == "Food") < groups.iter().position(|g| *g == first_name), "Food did not move above {first_name}: {groups:?}");
+    println!("29 drag: Restaurants above Groceries, Food group first: {groups:?}");
+
+    // Into another group: the category is renamed, keeping its old name as an alias.
+    let rows = rows_now();
+    let restaurants = at(&rows, &|r| r.name == "Restaurants").context("no Restaurants")?;
+    let mortgage = at(&rows, &|r| r.name == "Mortgage").context("no Mortgage")?;
+    let id = rows[restaurants].id;
+    ui.invoke_dropped(restaurants as i32, distance(&rows, restaurants, mortgage));
+    let moved = state.borrow().db.categories()?.into_iter().find(|c| c.id == i64::from(id)).context("category gone")?;
+    ensure!(moved.name == "Housing:Restaurants", "moved to {:?}", moved.name);
+    ensure!(state.borrow().picker.contains("Housing:Restaurants"), "the register's picker did not follow");
+    println!("   into Housing: {} | {}", moved.name, ui.get_message());
+    let rows = rows_now();
+    let from = at(&rows, &|r| r.id == id && !r.is_group).context("moved row gone")?;
+    let back = at(&rows, &|r| r.name.starts_with("Groceries")).context("no Groceries")?;
+    ui.invoke_dropped(from as i32, distance(&rows, from, back));
+    ensure!(state.borrow().db.categories()?.iter().any(|c| c.id == i64::from(id) && c.name == "Food:Restaurants"), "could not drag it back");
+
+    // Groups and categories added and renamed on the page.
+    ui.invoke_add_group("Pets".into());
+    ensure!(rows_now().iter().any(|r| r.is_group && r.name == "Pets" && r.removable), "new group not shown: {}", ui.get_message());
+    ui.invoke_add_category_start("Pets".into());
+    ensure!(rows_now().iter().any(|r| r.input && r.group == "Pets"), "no field for the new category");
+    println!("30 new group + category field | render {}", ms(shot("30-budget-new-group.png")?));
+    ui.invoke_add_category("Pets".into(), "Vet".into());
+    let vet = rows_now().into_iter().find(|r| !r.is_group && r.name == "Vet" && r.group == "Pets").context("Vet not added")?;
+    ui.invoke_rename_group_start("Pets".into());
+    ensure!(rows_now().iter().any(|r| r.renaming), "group rename field not shown");
+    ui.invoke_rename_group("Pets".into(), "Animals".into());
+    ensure!(state.borrow().db.categories()?.iter().any(|c| c.name == "Animals:Vet"), "group rename did not rename its categories");
+    ui.invoke_open_detail(vet.id);
+    ui.invoke_rename_category("Vet bills".into());
+    ensure!(state.borrow().db.categories()?.iter().any(|c| c.name == "Animals:Vet bills"), "category rename failed: {}", ui.get_message());
+    ui.set_detail_open(false);
+    ui.invoke_add_group("Empty one".into());
+    ui.invoke_remove_group("Empty one".into());
+    ensure!(rows_now().iter().all(|r| r.name != "Empty one"), "empty group not removed");
+    println!("   {} | render {}", ui.get_message(), ms(shot("31-budget-ordered.png")?));
+
+    // A month whose plan the Sheet overwrote: fill it from the 3-month average.
+    ui.invoke_step(-1);
+    ensure!(ui.get_rows().iter().all(|r| r.plan == "" || r.is_group), "October should have no plan yet");
+    println!("25 {} before filling: {} | render {}", ui.get_title(), ui.get_subtitle(), ms(shot("25-budget-unplanned.png")?));
+    ui.invoke_fill(2);
+    ensure!(ui.get_rows().iter().any(|r| !r.is_group && r.plan != ""), "fill planned nothing");
+    println!("   {} | {} | render {}", ui.get_message(), ui.get_subtitle(), ms(shot("25b-budget-filled.png")?));
+
+    // Year view, then plan the next year from bills, plans and averages.
+    ui.invoke_set_view(1);
+    ensure!(ui.get_year_rows().row_count() > 10, "year view is empty");
+    println!("26 year {}: {} | render {}", ui.get_title(), ui.get_subtitle(), ms(shot("26-budget-year.png")?));
+    ui.invoke_plan_year(1);
+    let next = ui.get_title();
+    ensure!(ui.get_year_rows().iter().any(|r| r.kind == 0 && r.cells.iter().any(|c| c.state == 3)), "{next} has no plan");
+    println!("   {} | render {}", ui.get_message(), ms(shot("26b-budget-next-year.png")?));
+    let mortgage = ui.get_year_rows().iter().find(|r| r.name == "Mortgage").context("no Mortgage row")?;
+    // The year grid runs December to January: the last column is January.
+    ui.invoke_year_cell_clicked(mortgage.id, 11);
+    ensure!(ui.get_view() == 0 && ui.get_detail_open(), "clicking a month did not open it");
+    println!("   clicked Mortgage, Jan: {} | {}", ui.get_title(), ui.get_detail_summary());
+    ui.set_detail_open(false);
+    ui.invoke_go_today();
+
+    // Bills: the Cashflow items, matched to this month's transactions; add and delete one.
+    app.set_page(5);
+    app.invoke_page_shown(5);
+    let bills = app.global::<BillsUi>();
+    let listed: Vec<String> = bills.get_rows().iter().map(|r| format!("{} {} [{}]", r.name, r.amount, r.status)).collect();
+    println!("27 bills: {} | {listed:?} | render {}", bills.get_summary(), ms(shot("27-bills.png")?));
+    let before = bills.get_rows().row_count();
+    bills.invoke_edit(-1);
+    ensure!(bills.get_editing(), "New bill did not open the editor");
+    bills.set_e_name("Gym".into());
+    bills.set_e_amount("45".into());
+    bills.set_e_repeat(0);
+    bills.set_e_start("2026-12-03".into());
+    println!("   editor | render {}", ms(shot("28-bill-editor.png")?));
+    bills.invoke_save();
+    ensure!(!bills.get_editing() && bills.get_rows().row_count() == before + 1, "saving did not add the bill: {}", bills.get_e_message());
+    let gym = bills.get_rows().iter().find(|r| r.name == "Gym").context("no Gym")?;
+    bills.invoke_edit(gym.id);
+    bills.invoke_delete();
+    ensure!(bills.get_rows().row_count() == before, "delete did not remove the bill");
+    println!("   added and deleted a bill: {}", bills.get_message());
+    println!("   register line: {:?}", app.get_reg_upcoming());
+
+    // Reports: net worth by month, groups switched on and off, an account left out.
+    // Earlier steps may have saved Reports choices; start from the defaults.
+    state.borrow().db.set_setting("reports.range", "1")?;
+    state.borrow().db.set_setting("reports.groups", "liquid,investments")?;
+    app.set_page(8);
+    app.invoke_page_shown(8);
+    // An event lets the page's change handlers run, as the event loop would: the chart then
+    // reports its size and the lines are redrawn for it.
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(1.0, 1.0) });
+    render(&window, None)?;
+    let rep = app.global::<ReportsUi>();
+    ensure!(rep.get_message().is_empty(), "net worth: {}", rep.get_message());
+    ensure!(rep.get_points().row_count() == 36 && rep.get_months().row_count() == 36, "3 years should be 36 months, got {}", rep.get_points().row_count());
+    ensure!(!rep.get_net_line().contains("L700.0"), "the lines were drawn for the default size, not the plot's");
+    let stat = |i: usize| rep.get_stats().row_data(i).map(|s| s.value.to_string()).unwrap_or_default();
+    let stats: Vec<String> = rep.get_stats().iter().map(|s| format!("{} {}", s.label, s.value)).collect();
+    println!("36 net worth {}: {stats:?} | render {}", rep.get_subtitle(), ms(shot("36-net-worth.png")?));
+    // RESP alone: switch Liquid and Investments off, RESP on.
+    rep.invoke_group_toggled(0);
+    rep.invoke_group_toggled(1);
+    rep.invoke_group_toggled(2);
+    ensure!(stat(0) == stat(4) && rep.get_total_label() == "RESP", "RESP alone should total the RESP tile: {} vs {}", stat(0), stat(4));
+    ensure!(state.borrow().db.setting("reports.groups")?.as_deref() == Some("resp"), "the groups switched on were not remembered");
+    println!("   RESP alone: {} | render {}", stat(0), ms(shot("36b-resp-alone.png")?));
+    rep.invoke_group_toggled(0);
+    rep.invoke_group_toggled(1);
+    rep.invoke_group_toggled(2);
+    let net_now = stat(0);
+    rep.invoke_month_picked(12);
+    ensure!(rep.get_selected() == 12 && rep.get_accounts_title().contains("END OF"), "picking a month did not select it");
+    let account = rep.get_accounts().iter().find(|a| a.kind == 0 && a.counted && a.balance != "$0.00").context("no counted account")?.name;
+    rep.invoke_account_counted(account.clone(), false);
+    ensure!(stat(0) != net_now && rep.get_accounts().iter().any(|a| a.name == account && !a.counted), "leaving {account} out did nothing");
+    println!("   left out {account}: {} | {} | render {}", stat(0), rep.get_accounts_title(), ms(shot("36c-left-out.png")?));
+    rep.invoke_account_counted(account.clone(), true);
+    ensure!(stat(0) == net_now, "counting {account} again did not restore the total");
+    rep.invoke_range_changed(3);
+    render(&window, None)?;
+    println!("   all history: {} months | render {}", rep.get_points().row_count(), ms(shot("36d-net-worth-all.png")?));
+    rep.invoke_range_changed(1);
+
+    // Cashflow: Chequing's balance through its unpaid bills, with the Casey settle-up estimated.
+    app.set_page(6);
+    app.invoke_page_shown(6);
+    let cf = app.global::<CashflowUi>();
+    let lines: Vec<String> = cf.get_rows().iter().filter(|r| r.kind == 0).map(|r| format!("{} {} {} -> {}", r.date, r.name, r.amount, r.balance)).collect();
+    ensure!(!lines.is_empty(), "cashflow is empty");
+    // Card statements are estimates too: pick the settle-up bill itself.
+    let settle_ids: Vec<i32> = state.borrow().db.bills()?.iter().filter(|b| b.is_settle_up()).map(|b| b.id as i32).collect();
+    let settle = cf.get_rows().iter().find(|r| r.estimated && settle_ids.contains(&r.bill_id)).context("no estimated settle-up")?;
+    let stats: Vec<String> = cf.get_stats().iter().map(|s| format!("{} {} ({})", s.label, s.value, s.note)).collect();
+    println!("33 cashflow {}: {stats:?}", cf.get_subtitle());
+    println!("   settle-up {} {} | {}", settle.date, settle.amount, settle.detail);
+    for l in lines.iter().take(12) {
+        println!("   {l}");
+    }
+    shot("33-cashflow.png")?;
+    cf.set_min_balance("500".into());
+    cf.invoke_min_balance_edited("500".into());
+    ensure!(state.borrow().db.min_balance(&state.borrow().cashflow_account)? == Some(50_000), "minimum not stored");
+    println!("   minimum 500: {} below | render {}", cf.get_rows().iter().filter(|r| r.below).count(), ms(shot("33b-cashflow-min.png")?));
+    // The settle-up bill in the editor: estimated amount, shared categories ticked.
+    app.global::<BillsUi>().invoke_edit(settle.bill_id);
+    let bills_ui = app.global::<BillsUi>();
+    let shared: Vec<String> = bills_ui.get_e_shared().iter().filter(|r| r.shared).map(|r| format!("{} [{}]", r.name, r.auto)).collect();
+    ensure!(bills_ui.get_e_settles() > 0 && !shared.is_empty(), "settle-up editor shows no shared categories");
+    println!("34 settle-up editor: {shared:?} | render {}", ms(shot("34-settle-editor.png")?));
+    bills_ui.set_editing(false);
+
+    // Zoom: two steps smaller (Ctrl+scroll and Ctrl+− call this from winit, which a headless run
+    // does not have); Ctrl+0 goes back.
+    app.set_page(4);
+    app.invoke_page_shown(4);
+    app.invoke_zoom(-1);
+    app.invoke_zoom(-1);
+    let zoomed = state.borrow().zoom;
+    ensure!((zoomed - 0.8).abs() < 0.01, "Ctrl+scroll left the zoom at {zoomed}");
+    println!("32 zoom {}: render {}", app.get_zoom_label(), ms(shot("32-zoom-80.png")?));
+    app.invoke_zoom(0);
+    ensure!((state.borrow().zoom - 1.0).abs() < 0.01 && app.get_zoom_label().is_empty(), "Ctrl+0 did not reset the zoom");
+
+    // The same two pages in the light scheme.
+    app.set_theme_override(1);
+    app.invoke_cat_filter_changed("".into());
+    app.set_cat_show_archived(false);
+    app.invoke_cat_refresh();
+    app.invoke_cat_select(-1);
+    shot("14-categories-light.png")?;
+    app.set_page(0);
+    app.invoke_filter_changed("".into());
+    shot("15-register-light.png")?;
+    app.set_page(2);
+    shot("17-accounts-light.png")?;
+    app.set_page(4);
+    app.invoke_page_shown(4);
+    shot("23b-budget-light.png")?;
+    println!("14 light scheme screenshots written");
+
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&work);
+    println!("done; ran on the demo household ({})", copy.display());
+    Ok(())
+}
+
+/// Splitwise as the headless check sees it: one group with one other person; expenses made
+/// here or added by `add` (as if typed in Splitwise).
+#[derive(Default)]
+struct FakeSplitwise {
+    made: std::cell::RefCell<Vec<serde_json::Value>>,
+}
+
+impl FakeSplitwise {
+    const ME: i64 = 1;
+    const OTHER: i64 = 2;
+    const GROUP: i64 = 77;
+
+    fn expense(&self, description: &str, date: &str, their_share_cents: i64) -> serde_json::Value {
+        let share = format!("{}.{:02}", their_share_cents / 100, their_share_cents % 100);
+        serde_json::json!({
+            "id": 900_000 + self.made.borrow().len() as i64,
+            "group_id": Self::GROUP,
+            "description": description,
+            "date": format!("{date}T12:00:00Z"),
+            "payment": false,
+            "deleted_at": null,
+            "users": [
+                {"user_id": Self::ME, "net_balance": share},
+                {"user_id": Self::OTHER, "net_balance": format!("-{share}")},
+            ],
+        })
+    }
+
+    fn add(&self, description: &str, cost_cents: i64) {
+        let v = self.expense(description, &chrono::Local::now().date_naive().to_string(), cost_cents / 2);
+        self.made.borrow_mut().push(v);
+    }
+}
+
+impl ledgerly_core::splitwise::Api for FakeSplitwise {
+    fn current_user(&self) -> Result<i64> {
+        Ok(Self::ME)
+    }
+    fn groups(&self) -> Result<Vec<ledgerly_core::splitwise::Group>> {
+        Ok(vec![ledgerly_core::splitwise::Group { id: Self::GROUP, name: "Test group".into(), members: vec![(Self::OTHER, "Tester".into())] }])
+    }
+    fn expenses(&self, _group_id: i64, _since: Option<chrono::NaiveDate>) -> Result<Vec<serde_json::Value>> {
+        Ok(self.made.borrow().clone())
+    }
+    fn create(&self, new: &ledgerly_core::splitwise::NewExpense) -> Result<serde_json::Value> {
+        let v = self.expense(&new.description, &new.date.to_string(), new.their_share_cents);
+        self.made.borrow_mut().push(v.clone());
+        Ok(v)
+    }
+}
+
+/// A one-page PDF saying `text` in Helvetica (not embedded), built by hand: header, five objects,
+/// the cross-reference table with their offsets, trailer.
+fn tiny_pdf(text: &str) -> Vec<u8> {
+    let content = format!("BT /F1 28 Tf 72 700 Td ({text}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        out.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+    out
+}

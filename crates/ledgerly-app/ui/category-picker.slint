@@ -1,0 +1,155 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, InputField } from "widgets.slint";
+
+// One line of the picker: a parent header ("Bills") or a category under it ("Life Insurance",
+// picked as "Bills:Life Insurance").
+export struct PickRow {
+    is-group: bool,
+    label: string,
+    full: string,
+    current: bool,
+}
+
+// Searchable category list. Rust filters and decides what is highlighted; this component only
+// draws the rows and turns keys and clicks into callbacks.
+export component CategoryPicker inherits Rectangle {
+    in property <[PickRow]> rows;
+    in property <int> highlight: -1;
+    // Room for the list itself; the search box and hint take another `chrome-height`.
+    in property <length> max-list-height: 320px;
+    out property <length> chrome-height: 84px;
+    callback filter-changed(string);
+    callback step(int);
+    callback pick(string);
+    callback cancel();
+
+    property <length> row-h: 32px;
+    property <length> list-h: max(root.row-h, min(root.rows.length * root.row-h, root.max-list-height));
+    property <length> scroll-y: 0px;
+
+    // Called once on open: focus the search box and centre the current category.
+    public function open() {
+        search.focus-input();
+        root.scroll-y = -max(0px, min(root.highlight * root.row-h - (root.list-h - root.row-h) / 2,
+            root.rows.length * root.row-h - root.list-h));
+    }
+
+    // The second step of a choice (Transfer…, then the account): empty search, top of the list.
+    public function restart() {
+        search.text = "";
+        root.scroll-y = 0px;
+        search.focus-input();
+    }
+
+    function reveal() {
+        if root.highlight * root.row-h < -root.scroll-y {
+            root.scroll-y = -root.highlight * root.row-h;
+        } else if (root.highlight + 1) * root.row-h > -root.scroll-y + root.list-h {
+            root.scroll-y = -((root.highlight + 1) * root.row-h - root.list-h);
+        }
+    }
+
+    function pick-highlighted() {
+        if root.highlight >= 0 && root.highlight < root.rows.length && !root.rows[root.highlight].is-group {
+            root.pick(root.rows[root.highlight].full);
+        }
+    }
+
+    width: 340px;
+    height: layout.preferred-height;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #00000050;
+
+    // Swallows clicks so they do not reach the backdrop behind the picker.
+    TouchArea { }
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                root.step(event.text == Key.UpArrow ? -1 : 1);
+                root.reveal();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            search := InputField {
+                icon: Icons.search;
+                placeholder: "Search categories";
+                edited(text) => {
+                    root.filter-changed(text);
+                    root.scroll-y = 0px;
+                    root.reveal();
+                }
+                accepted => { root.pick-highlighted(); }
+            }
+
+            if root.rows.length == 0: Text {
+                height: root.row-h;
+                text: "No category matches.";
+                font-size: Theme.font-md;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.rows.length > 0: ListView {
+                height: root.list-h;
+                content-y <=> root.scroll-y;
+                for r[i] in root.rows: Rectangle {
+                    height: root.row-h;
+                    border-radius: Theme.radius-sm - 2px;
+                    background: r.is-group ? transparent
+                        : i == root.highlight ? Theme.accent-soft
+                        : (touch.has-hover ? Theme.hover : transparent);
+
+                    touch := TouchArea {
+                        enabled: !r.is-group;
+                        mouse-cursor: r.is-group ? default : pointer;
+                        clicked => { root.pick(r.full); }
+                    }
+                    HorizontalLayout {
+                        padding-left: r.is-group ? 8px : 20px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: r.label;
+                            font-size: r.is-group ? Theme.font-xs : Theme.font-md;
+                            font-weight: r.is-group ? 650 : (i == root.highlight ? 600 : 450);
+                            letter-spacing: r.is-group ? 0.5px : 0px;
+                            color: r.is-group ? Theme.text-faint : (i == root.highlight ? Theme.text : Theme.text-muted);
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if r.current: VerticalLayout {
+                            alignment: center;
+                            Icon { data: Icons.check; color: Theme.accent; width: 14px; height: 14px; }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: "↑ ↓ to move · Enter to pick · Esc to close";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
