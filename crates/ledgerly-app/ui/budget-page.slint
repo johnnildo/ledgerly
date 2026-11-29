@@ -1,0 +1,1134 @@
+import { ListView, Switch, TextEdit } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+
+// A summary card. tone: 0 plain, 1 good, 2 bad.
+export struct Stat {
+    label: string,
+    value: string,
+    note: string,
+    tone: int,
+}
+
+// One month of a line in the Months view.
+export struct MonthCell {
+    plan: string,
+    actual: string,
+    left: string,
+    left-state: int,
+    // The month picked with the arrows.
+    current: bool,
+}
+
+// One line of the Month and Months views: a group header with its totals, a category, or the
+// field where a new category's name is typed.
+export struct BudgetRow {
+    is-group: bool,
+    id: int,
+    name: string,
+    // The group the line belongs to (or heads); "" for Income and Uncategorised.
+    group: string,
+    // "Fixed", "Variable" or "".
+    kind: string,
+    income: bool,
+    archived: bool,
+    // Planned amount as typed, without a sign; "" when there is no plan.
+    plan: string,
+    actual: string,
+    left: string,
+    // 0 neutral, 1 good, 2 over budget, 3 still to come (income).
+    left-state: int,
+    // Spent (or received) as a share of the plan; above 1 when over.
+    progress: float,
+    rollover: bool,
+    // "carried −56.00" for rollover categories, else "".
+    carry: string,
+    note: string,
+    // Over budget with no note yet.
+    ask-why: bool,
+    // "bills 1,850.00" when bills in this category fall in the month.
+    bills: string,
+    // Has a handle to drag it elsewhere.
+    draggable: bool,
+    // The row where a new category's name is typed, under its group's header.
+    input: bool,
+    // A group header being renamed.
+    renaming: bool,
+    // A group without any category, which can be removed.
+    removable: bool,
+    // One cell per month shown in the Months view.
+    months: [MonthCell],
+}
+
+// One month of one line in the year view. state: 0 nothing planned, 1 within plan, 2 over plan,
+// 3 a future month showing its plan.
+export struct YearCell {
+    text: string,
+    state: int,
+    note: bool,
+}
+
+// kind: 0 category, 1 group header, 2 total line (Income, Expenses, Net).
+export struct YearRow {
+    kind: int,
+    id: int,
+    name: string,
+    cells: [YearCell],
+    total: string,
+    sub: string,
+    over: bool,
+}
+
+export struct Suggestion {
+    label: string,
+    value: string,
+}
+
+export struct DetailLine {
+    date: string,
+    text: string,
+    amount: string,
+    positive: bool,
+}
+
+export global BudgetUi {
+    // 0 = one month, 1 = year grid, 2 = months side by side, 3 = years side by side (as many as fit).
+    in-out property <int> view: 0;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <[Stat]> stats;
+    in property <[BudgetRow]> rows;
+    in property <[YearRow]> year-rows;
+    in property <[string]> month-labels;
+    // Month names over the Months view's blocks.
+    in property <[string]> month-heads;
+    in property <string> month-note;
+    in property <string> message;
+    in property <string> plan-this-year;
+    in property <string> plan-next-year;
+    in-out property <bool> adding-group;
+
+    // The side panel: a category (id > 0), Uncategorised (id 0 with is-month false) or the month note.
+    in-out property <bool> detail-open;
+    in property <int> detail-id: -1;
+    in property <bool> detail-is-month;
+    in property <bool> detail-plannable;
+    in property <string> detail-title;
+    in property <string> detail-subtitle;
+    in property <string> detail-summary;
+    in-out property <string> detail-plan;
+    in-out property <bool> detail-renaming;
+    // 0 income, 1 fixed, 2 variable, 3 other expense.
+    in property <int> detail-kind;
+    in property <bool> detail-rollover;
+    in-out property <string> detail-note;
+    in property <[Suggestion]> detail-suggestions;
+    in property <[DetailLine]> detail-lines;
+    in property <string> detail-lines-title;
+
+    callback step(int);
+    callback go-today();
+    callback set-view(int);
+    callback plan-edited(int, string);
+    // In the Months view: which block (0 = leftmost), the category, the text.
+    callback plan-edited-at(int, int, string);
+    callback open-detail(int);
+    callback open-month-note();
+    callback save-note(string);
+    callback set-kind(int);
+    callback set-rollover(bool);
+    callback rename-category(string);
+    // 0 last month, 1 same month last year, 2 three-month average, 3 twelve-month average, 4 bills.
+    callback fill(int);
+    // 0 the year on screen, 1 the next one.
+    callback plan-year(int);
+    callback year-cell-clicked(int, int);
+    // A row was dragged by its handle: which row, and how far (down is positive).
+    callback dropped(int, length);
+    callback add-category-start(string);
+    callback add-category(string, string);
+    callback cancel-input();
+    callback add-group(string);
+    callback rename-group-start(string);
+    callback rename-group(string, string);
+    callback remove-group(string);
+    // How many month blocks fit the window.
+    callback fit-changed(int);
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.text-muted;
+    in property <color> bg: Theme.surface-alt;
+    width: label.preferred-width + 14px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.bg;
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-xs;
+        font-weight: 600;
+        color: root.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 28px;
+    min-width: t.preferred-width + 24px;
+    preferred-width: t.preferred-width + 24px;
+    border-radius: 6px;
+    background: root.active ? Theme.surface : (touch.has-hover ? Theme.hover : transparent);
+    drop-shadow-blur: root.active ? 3px : 0px;
+    drop-shadow-color: #00000020;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    t := Text {
+        text: root.text;
+        font-size: Theme.font-sm;
+        font-weight: root.active ? 650 : 500;
+        color: root.active ? Theme.text : Theme.text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component StatTile inherits Card {
+    in property <Stat> stat;
+    min-width: 150px;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        Text {
+            text: root.stat.label;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            letter-spacing: 0.6px;
+            color: Theme.text-muted;
+        }
+        Text {
+            text: root.stat.value;
+            font-size: Theme.font-stat;
+            font-weight: 650;
+            color: root.stat.tone == 1 ? Theme.positive : (root.stat.tone == 2 ? Theme.negative : Theme.text);
+            overflow: elide;
+        }
+        if root.stat.note != "": Text {
+            text: root.stat.note;
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            overflow: elide;
+        }
+    }
+}
+
+component Bar inherits Rectangle {
+    in property <float> progress;
+    in property <color> fill;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface-alt;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        height: parent.height;
+        border-radius: 3px;
+        background: root.fill;
+    }
+}
+
+// The planned amount, typed in place; Enter or leaving the field saves it.
+component PlanCell inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback edited(string);
+    property <bool> dirty;
+    height: 30px;
+    border-radius: 6px;
+    background: input.has-focus ? Theme.surface : (touch.has-hover && root.enabled ? Theme.surface-alt : transparent);
+    border-width: input.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); input.select-all(); }
+    }
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        enabled: root.enabled;
+        text: root.value;
+        font-size: Theme.font-md;
+        font-weight: 550;
+        color: Theme.text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: Theme.accent-soft;
+        selection-foreground-color: Theme.text;
+        edited => { root.dirty = true; }
+        accepted => {
+            root.dirty = false;
+            root.edited(self.text);
+            self.clear-focus();
+        }
+        changed has-focus => {
+            if !self.has-focus && root.dirty {
+                root.dirty = false;
+                root.edited(self.text);
+            }
+        }
+    }
+    if input.text == "" && !input.has-focus && root.enabled: Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: "—";
+        color: Theme.text-faint;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 32px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: 10px;
+        text: root.text;
+        font-size: Theme.font-md;
+        color: Theme.text;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+}
+
+// One line of the Month or Months view. The handle at its left drags it: the line follows the
+// pointer and Rust works out where it landed.
+component LineRow inherits Rectangle {
+    in property <BudgetRow> r;
+    in property <int> index;
+    in property <bool> months-view;
+    // Plans can be typed into the blocks (months, not years).
+    in property <bool> plans-editable;
+    in property <length> gap;
+    in property <length> w-plan;
+    in property <length> w-actual;
+    in property <length> w-bar;
+    in property <length> w-left;
+    in property <length> block;
+    in property <length> block-plan;
+    in property <length> block-num;
+    property <length> drag-dy;
+    property <bool> dragging;
+    property <bool> hovered: row-touch.has-hover || grip.has-hover;
+
+    height: r.is-group ? 40px : 48px;
+    z: root.dragging ? 10 : 0;
+
+    content := Rectangle {
+        y: root.drag-dy;
+        width: root.width;
+        height: root.height;
+        border-radius: root.dragging ? 6px : 0px;
+        background: root.dragging ? Theme.surface
+            : (r.is-group ? Theme.surface-alt : (root.hovered && !r.input ? Theme.hover : transparent));
+        drop-shadow-blur: root.dragging ? 14px : 0px;
+        drop-shadow-color: #00000060;
+
+        row-touch := TouchArea {
+            enabled: !r.input && !r.renaming;
+            mouse-cursor: r.is-group ? MouseCursor.default : MouseCursor.pointer;
+            clicked => {
+                if !r.is-group {
+                    BudgetUi.open-detail(r.id);
+                }
+            }
+            double-clicked => {
+                if r.is-group && r.group != "" {
+                    BudgetUi.rename-group-start(r.group);
+                }
+            }
+        }
+
+        if r.input: HorizontalLayout {
+            padding-left: 36px;
+            padding-right: 20px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                InputField {
+                    placeholder: "New category in " + r.group + ", then Enter";
+                    init => { self.focus-input(); }
+                    accepted(text) => { BudgetUi.add-category(r.group, text); }
+                }
+            }
+            VerticalLayout { alignment: center; GhostButton { text: "Cancel"; clicked => { BudgetUi.cancel-input(); } } }
+        }
+
+        if r.renaming: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                InputField {
+                    text: r.name;
+                    init => { self.focus-input(); }
+                    accepted(text) => { BudgetUi.rename-group(r.group, text); }
+                }
+            }
+            VerticalLayout { alignment: center; GhostButton { text: "Cancel"; clicked => { BudgetUi.cancel-input(); } } }
+        }
+
+        if !r.input && !r.renaming: HorizontalLayout {
+            padding-right: 20px;
+            spacing: root.gap;
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: r.is-group ? 12px : 28px;
+                    if r.draggable && (root.hovered || root.dragging): Icon {
+                        x: parent.width - 15px;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        data: Icons.grip;
+                        color: Theme.text-faint;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: r.name;
+                        font-size: Theme.font-md;
+                        font-weight: r.is-group ? 700 : 550;
+                        font-italic: r.archived;
+                        color: r.archived ? Theme.text-muted : Theme.text;
+                        overflow: elide;
+                    }
+                    if !r.is-group && (r.carry != "" || r.bills != ""): Text {
+                        text: r.carry != "" && r.bills != "" ? r.carry + " · " + r.bills : r.carry + r.bills;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-faint;
+                    }
+                }
+                if r.kind != "" && !root.months-view: VerticalLayout { alignment: center; Pill { text: r.kind; } }
+                if r.rollover: VerticalLayout {
+                    alignment: center;
+                    Icon { data: Icons.rollover; width: 14px; height: 14px; color: Theme.text-faint; }
+                }
+                if r.note != "": VerticalLayout {
+                    alignment: center;
+                    Icon { data: Icons.note; width: 14px; height: 14px; color: Theme.accent; }
+                }
+                if r.ask-why && !root.months-view: VerticalLayout {
+                    alignment: center;
+                    Pill { text: "Why? Add a note"; fg: Theme.warning; bg: Theme.warning-soft; }
+                }
+                if r.is-group && r.group != "" && root.hovered: VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: Icons.plus; clicked => { BudgetUi.add-category-start(r.group); } }
+                }
+                if r.removable: VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: Icons.trash; danger: true; clicked => { BudgetUi.remove-group(r.group); } }
+                }
+            }
+
+            // One month: planned, actual, a bar, what is left.
+            if !root.months-view && r.is-group: Text {
+                width: root.w-plan;
+                text: r.plan;
+                font-size: Theme.font-md;
+                font-weight: 650;
+                color: Theme.text-muted;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if !root.months-view && !r.is-group: VerticalLayout {
+                width: root.w-plan;
+                alignment: center;
+                PlanCell {
+                    value: r.plan;
+                    enabled: r.id > 0;
+                    edited(text) => { BudgetUi.plan-edited(r.id, text); }
+                }
+            }
+            if !root.months-view: Text {
+                width: root.w-actual;
+                text: r.actual;
+                font-size: Theme.font-md;
+                font-weight: r.is-group ? 650 : 500;
+                color: r.is-group ? Theme.text-muted : Theme.text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if !root.months-view: VerticalLayout {
+                width: root.w-bar;
+                alignment: center;
+                if !r.is-group: Bar {
+                    progress: r.progress;
+                    fill: r.left-state == 2 ? Theme.negative : (r.income ? Theme.positive : Theme.accent);
+                }
+            }
+            if !root.months-view: Text {
+                width: root.w-left;
+                text: r.left;
+                font-size: Theme.font-md;
+                font-weight: 650;
+                color: r.left-state == 1 ? Theme.positive : (r.left-state == 2 ? Theme.negative : (r.left-state == 3 ? Theme.text-faint : Theme.text-muted));
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            // Several months: planned, actual, left for each.
+            if root.months-view: HorizontalLayout {
+                spacing: root.gap;
+                for c[k] in r.months: Rectangle {
+                    width: root.block;
+                    background: c.current ? Theme.accent-soft : transparent;
+                    if k > 0: Rectangle {
+                        x: -root.gap / 2;
+                        width: 1px;
+                        height: parent.height;
+                        background: Theme.border;
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        if r.is-group: Text {
+                            width: root.block-plan;
+                            text: c.plan;
+                            font-size: Theme.font-sm;
+                            font-weight: 650;
+                            color: Theme.text-muted;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if !r.is-group: VerticalLayout {
+                            width: root.block-plan;
+                            alignment: center;
+                            PlanCell {
+                                value: c.plan;
+                                enabled: r.id > 0 && root.plans-editable;
+                                edited(text) => { BudgetUi.plan-edited-at(k, r.id, text); }
+                            }
+                        }
+                        Text {
+                            width: root.block-num;
+                            text: c.actual;
+                            font-size: Theme.font-sm;
+                            font-weight: r.is-group ? 650 : 500;
+                            color: r.is-group ? Theme.text-muted : Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            width: root.block-num;
+                            text: c.left;
+                            font-size: Theme.font-sm;
+                            font-weight: 650;
+                            color: c.left-state == 1 ? Theme.positive : (c.left-state == 2 ? Theme.negative : (c.left-state == 3 ? Theme.text-faint : Theme.text-muted));
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.border;
+            opacity: 0.6;
+        }
+    }
+
+    grip := TouchArea {
+        x: 0;
+        width: r.is-group ? 30px : 46px;
+        height: root.height;
+        enabled: r.draggable && !r.input && !r.renaming;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+        moved => {
+            if self.pressed {
+                root.dragging = true;
+                root.drag-dy = self.mouse-y - self.pressed-y;
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up {
+                if root.dragging {
+                    BudgetUi.dropped(root.index, root.drag-dy);
+                }
+                root.dragging = false;
+                root.drag-dy = 0;
+            }
+        }
+    }
+}
+
+export component BudgetPage inherits VerticalLayout {
+    property <length> w-plan: 124px;
+    property <length> w-actual: 112px;
+    property <length> w-bar: 130px;
+    property <length> w-left: 122px;
+    property <length> gap: 16px;
+    property <length> block-plan: 84px;
+    property <length> block-num: 78px;
+    property <length> block: self.block-plan + 2 * self.block-num + 24px;
+    // Month blocks that fit next to a 200px category column.
+    property <int> fit: max(2, floor((self.width - 2 * Theme.page-padding - 40px - 200px) / (self.block + self.gap)));
+    changed fit => { BudgetUi.fit-changed(self.fit); }
+    init => { BudgetUi.fit-changed(self.fit); }
+
+    padding: Theme.page-padding;
+    spacing: 18px;
+
+    // Title, month navigation, view switch, planning menu.
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-left; clicked => { BudgetUi.step(-1); } } }
+                Text { text: BudgetUi.title; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-right; clicked => { BudgetUi.step(1); } } }
+                VerticalLayout { alignment: center; GhostButton { text: "Today"; min-width: 64px; clicked => { BudgetUi.go-today(); } } }
+            }
+            Text { text: BudgetUi.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 34px;
+                width: segs.preferred-width + 6px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                segs := HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { text: "Months"; active: BudgetUi.view == 2; clicked => { BudgetUi.set-view(2); } }
+                    Segment { text: "Month"; active: BudgetUi.view == 0; clicked => { BudgetUi.set-view(0); } }
+                    Segment { text: "Years"; active: BudgetUi.view == 3; clicked => { BudgetUi.set-view(3); } }
+                    Segment { text: "Year"; active: BudgetUi.view == 1; clicked => { BudgetUi.set-view(1); } }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 96px;
+                height: 36px;
+                PrimaryButton {
+                    text: "Plan";
+                    icon: Icons.wand;
+                    clicked => { plan-menu.show(); }
+                }
+                plan-menu := PopupWindow {
+                    x: parent.width - 300px;
+                    y: parent.height + 6px;
+                    width: 300px;
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: Theme.radius-sm;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-color: #00000030;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                Text {
+                                    text: "FILL CATEGORIES WITHOUT A PLAN FROM";
+                                    font-size: Theme.font-xs;
+                                    font-weight: 600;
+                                    color: Theme.text-faint;
+                                    height: 26px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            MenuItem { text: "Last month's plan"; clicked => { BudgetUi.fill(0); } }
+                            MenuItem { text: "The same month last year"; clicked => { BudgetUi.fill(1); } }
+                            MenuItem { text: "Average of the last 3 months"; clicked => { BudgetUi.fill(2); } }
+                            MenuItem { text: "Average of the last 12 months"; clicked => { BudgetUi.fill(3); } }
+                            MenuItem { text: "Scheduled bills"; clicked => { BudgetUi.fill(4); } }
+                            Divider { }
+                            MenuItem { text: BudgetUi.plan-this-year; clicked => { BudgetUi.plan-year(0); } }
+                            MenuItem { text: BudgetUi.plan-next-year; clicked => { BudgetUi.plan-year(1); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 14px;
+        for s in BudgetUi.stats: StatTile { stat: s; }
+    }
+
+    if BudgetUi.message != "": Banner { text: BudgetUi.message; }
+
+    // ---- One month, or several side by side ----
+    if BudgetUi.view != 1: Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            // The month's note: why it went the way it did.
+            if BudgetUi.view != 3: Rectangle {
+                height: 44px;
+                background: note-touch.has-hover ? Theme.hover : transparent;
+                note-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { BudgetUi.open-month-note(); }
+                }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { data: Icons.note; width: 15px; height: 15px; color: BudgetUi.month-note != "" ? Theme.accent : Theme.text-faint; }
+                    }
+                    note-text := Text {
+                        horizontal-stretch: 1;
+                        text: BudgetUi.month-note != "" ? BudgetUi.month-note : "Add a note for this month: what was planned, what happened";
+                        font-size: Theme.font-md;
+                        color: BudgetUi.month-note != "" ? Theme.text : Theme.text-faint;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Divider { }
+            if BudgetUi.view == 0: Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: root.gap;
+                    HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
+                    HeaderCell { width: root.w-plan; text: "PLANNED"; align: right; }
+                    HeaderCell { width: root.w-actual; text: "ACTUAL"; align: right; }
+                    Rectangle { width: root.w-bar; }
+                    HeaderCell { width: root.w-left; text: "LEFT"; align: right; }
+                }
+            }
+            if BudgetUi.view == 2 || BudgetUi.view == 3: Rectangle {
+                height: 52px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: root.gap;
+                    HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
+                    for h[k] in BudgetUi.month-heads: Rectangle {
+                      width: root.block;
+                      if k > 0: Rectangle {
+                          x: -root.gap / 2;
+                          width: 1px;
+                          height: parent.height;
+                          background: Theme.border;
+                      }
+                      VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: h;
+                            font-size: Theme.font-md;
+                            font-weight: 700;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            HeaderCell { width: root.block-plan; height: 14px; text: "PLANNED"; align: right; }
+                            HeaderCell { width: root.block-num; height: 14px; text: "ACTUAL"; align: right; }
+                            HeaderCell { width: root.block-num; height: 14px; text: "LEFT"; align: right; }
+                        }
+                      }
+                    }
+                }
+            }
+            Divider { }
+            ListView {
+                vertical-stretch: 1;
+                for r[i] in BudgetUi.rows: LineRow {
+                    r: r;
+                    index: i;
+                    months-view: BudgetUi.view == 2 || BudgetUi.view == 3;
+                    plans-editable: BudgetUi.view == 2;
+                    gap: root.gap;
+                    w-plan: root.w-plan;
+                    w-actual: root.w-actual;
+                    w-bar: root.w-bar;
+                    w-left: root.w-left;
+                    block: root.block;
+                    block-plan: root.block-plan;
+                    block-num: root.block-num;
+                }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 20px;
+                spacing: 10px;
+                if !BudgetUi.adding-group: GhostButton {
+                    text: "+ New group";
+                    min-width: 110px;
+                    clicked => { BudgetUi.adding-group = true; }
+                }
+                if BudgetUi.adding-group: InputField {
+                    width: 280px;
+                    placeholder: "Group name, then Enter";
+                    init => { self.focus-input(); }
+                    accepted(text) => { BudgetUi.add-group(text); }
+                }
+                if BudgetUi.adding-group: GhostButton {
+                    text: "Cancel";
+                    clicked => { BudgetUi.adding-group = false; }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Drag a row by the handle at its left to reorder it or move it to another group. Double-click a group to rename it; + on a group adds a category.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ---- Year view ----
+    if BudgetUi.view == 1: Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 4px;
+                    HeaderCell { width: 196px; text: "CATEGORY"; }
+                    for label in BudgetUi.month-labels: HeaderCell { horizontal-stretch: 1; min-width: 50px; text: label; align: right; }
+                    HeaderCell { width: 96px; text: "YEAR"; align: right; }
+                }
+            }
+            Divider { }
+            ListView {
+                vertical-stretch: 1;
+                for r in BudgetUi.year-rows: Rectangle {
+                    height: r.kind == 1 ? 34px : 40px;
+                    background: r.kind == 1 ? Theme.surface-alt : (r.kind == 2 ? Theme.info-soft : transparent);
+                    HorizontalLayout {
+                        padding-left: r.kind == 0 ? 32px : 20px;
+                        padding-right: 20px;
+                        spacing: 4px;
+                        Text {
+                            width: r.kind == 0 ? 184px : 196px;
+                            text: r.name;
+                            font-size: r.kind == 0 ? Theme.font-sm : Theme.font-md;
+                            font-weight: r.kind == 0 ? 500 : 700;
+                            color: Theme.text;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        for c[i] in r.cells: Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 50px;
+                            border-radius: 5px;
+                            background: c.state == 2 ? Theme.negative.with-alpha(0.13)
+                                : (c.state == 1 ? Theme.positive.with-alpha(0.09)
+                                : (ctouch.has-hover && r.kind == 0 ? Theme.hover : transparent));
+                            ctouch := TouchArea {
+                                enabled: r.kind == 0;
+                                mouse-cursor: pointer;
+                                clicked => { BudgetUi.year-cell-clicked(r.id, i); }
+                            }
+                            Text {
+                                x: 0;
+                                width: parent.width - 6px;
+                                height: parent.height;
+                                text: c.text;
+                                font-size: Theme.font-xs;
+                                font-weight: r.kind == 0 ? 500 : 650;
+                                font-italic: c.state == 3;
+                                color: c.state == 3 ? Theme.text-faint : (c.state == 2 ? Theme.negative : Theme.text);
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            if c.note: Rectangle {
+                                x: parent.width - 6px;
+                                y: 5px;
+                                width: 5px;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                background: Theme.accent;
+                            }
+                        }
+                        VerticalLayout {
+                            width: 96px;
+                            alignment: center;
+                            Text {
+                                text: r.total;
+                                font-size: Theme.font-sm;
+                                font-weight: 650;
+                                color: r.over ? Theme.negative : Theme.text;
+                                horizontal-alignment: right;
+                            }
+                            if r.sub != "": Text {
+                                text: r.sub;
+                                font-size: Theme.font-xs;
+                                color: Theme.text-faint;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+            Divider { }
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 20px;
+                spacing: 16px;
+                Text {
+                    text: "Months that are over show what was spent; green within the plan, red over it. Later months show the plan in italics. A dot marks a note. Click a month to open it.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// The side panel for one category in one month, or for the month's note.
+export component BudgetDetail inherits Rectangle {
+    callback close;
+    background: Theme.surface;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000040;
+
+    public function focus-panel() {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                if !BudgetUi.detail-renaming: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text { text: BudgetUi.detail-title; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                    if BudgetUi.detail-plannable: IconButton {
+                        icon: Icons.pencil;
+                        width: 26px;
+                        height: 26px;
+                        clicked => { BudgetUi.detail-renaming = true; }
+                    }
+                }
+                if BudgetUi.detail-renaming: InputField {
+                    text: BudgetUi.detail-title;
+                    init => { self.focus-input(); }
+                    accepted(text) => { BudgetUi.rename-category(text); }
+                }
+                Text { text: BudgetUi.detail-subtitle; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+            }
+            IconButton { icon: Icons.close; clicked => { root.close(); } }
+        }
+
+        if BudgetUi.detail-summary != "": Text {
+            text: BudgetUi.detail-summary;
+            font-size: Theme.font-md;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        if BudgetUi.detail-plannable: VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            vertical-stretch: 0;
+            Text { text: "PLANNED"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            HorizontalLayout {
+                spacing: 8px;
+                plan-input := InputField {
+                    horizontal-stretch: 1;
+                    text <=> BudgetUi.detail-plan;
+                    placeholder: "0.00";
+                    accepted(text) => { BudgetUi.plan-edited(BudgetUi.detail-id, text); }
+                }
+                PrimaryButton {
+                    text: "Set";
+                    clicked => { BudgetUi.plan-edited(BudgetUi.detail-id, BudgetUi.detail-plan); }
+                }
+            }
+            // One click sets the plan from history or from bills.
+            for s in BudgetUi.detail-suggestions: Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: stouch.has-hover ? Theme.hover : Theme.surface-alt;
+                stouch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { BudgetUi.plan-edited(BudgetUi.detail-id, s.value); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text { horizontal-stretch: 1; text: s.label; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                    Text { text: s.value; font-size: Theme.font-sm; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                }
+            }
+        }
+
+        if BudgetUi.detail-plannable: VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            vertical-stretch: 0;
+            Text { text: "KIND"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { horizontal-stretch: 1; text: "Income"; active: BudgetUi.detail-kind == 0; clicked => { BudgetUi.set-kind(0); } }
+                    Segment { horizontal-stretch: 1; text: "Fixed"; active: BudgetUi.detail-kind == 1; clicked => { BudgetUi.set-kind(1); } }
+                    Segment { horizontal-stretch: 1; text: "Variable"; active: BudgetUi.detail-kind == 2; clicked => { BudgetUi.set-kind(2); } }
+                    Segment { horizontal-stretch: 1; text: "Other"; active: BudgetUi.detail-kind == 3; clicked => { BudgetUi.set-kind(3); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Carry unspent money into next month (for things you save up for)";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                Switch {
+                    checked: BudgetUi.detail-rollover;
+                    toggled => { BudgetUi.set-rollover(self.checked); }
+                }
+            }
+        }
+
+        if BudgetUi.detail-id >= 0 || BudgetUi.detail-is-month: VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            vertical-stretch: 0;
+            Text {
+                text: BudgetUi.detail-is-month ? "NOTE FOR THE MONTH" : "NOTE";
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                letter-spacing: 0.6px;
+                color: Theme.text-muted;
+            }
+            note-edit := TextEdit {
+                height: 96px;
+                vertical-stretch: 0;
+                text <=> BudgetUi.detail-note;
+                wrap: word-wrap;
+                font-size: Theme.font-md;
+            }
+            HorizontalLayout {
+                alignment: end;
+                PrimaryButton {
+                    text: "Save note";
+                    clicked => { BudgetUi.save-note(BudgetUi.detail-note); }
+                }
+            }
+        }
+
+        if BudgetUi.detail-lines-title != "": Text {
+            text: BudgetUi.detail-lines-title;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            letter-spacing: 0.6px;
+            color: Theme.text-muted;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for l in BudgetUi.detail-lines: Rectangle {
+                height: 34px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    if l.date != "": Text { width: 78px; text: l.date; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                    Text { horizontal-stretch: 1; text: l.text; font-size: Theme.font-sm; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                    Text {
+                        text: l.amount;
+                        font-size: Theme.font-sm;
+                        font-weight: 600;
+                        color: l.positive ? Theme.positive : Theme.text;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                    opacity: 0.6;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,87 @@
+# Ledgerly
+
+A personal-finance desktop app: a register of every transaction, a budget that rolls month to
+month, bills and cash flow, net worth over time, and imports from your bank's OFX/QFX files and
+from Splitwise. Everything stays in one SQLite file on your machine.
+
+Built with heavy help from an AI coding assistant (Claude), under my direction and review.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
+| Budget | Register |
+|---|---|
+| ![Budget](docs/screenshots/demo-budget.png) | ![Register](docs/screenshots/demo-register.png) |
+| **Cashflow** | **Reports** |
+| ![Cashflow](docs/screenshots/demo-cashflow.png) | ![Reports](docs/screenshots/demo-reports.png) |
+
+The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` makes them).
+
+## What it does
+
+- **Register**: every transaction from every account, searchable, with categories picked as you
+  type, attachments (receipts, PDFs, screenshots pasted with Ctrl+V), editing and deleting.
+- **Transfers**: the two sides of a transfer between your accounts are linked; pick the account,
+  and Ledgerly finds the matching row there or creates it. Click to jump to the other side.
+- **Budget**: plans per category and month, several months or whole years side by side,
+  notes on why a month went over, plans filled from averages or from your bills.
+- **Bills and cash flow**: recurring bills, card statements estimated from what is charged so
+  far, settle-ups with someone you share costs with, and an account's balance run forward.
+- **Reports**: net worth by month, split into liquid money, investments and education savings;
+  choose which accounts count.
+- **Imports**: OFX/QFX bank files (double-click one to import it; rows you typed by hand are
+  matched instead of duplicated), Splitwise groups as accounts (split a transaction with a
+  group from a right-click), YNAB 4 budgets and spreadsheet CSV exports.
+
+## Build and run
+
+Ledgerly is written in Rust with [Slint](https://slint.dev) for the interface. It runs on Linux
+(Wayland or X11) and Windows.
+
+```sh
+cargo build --release
+./target/release/ledgerly-app
+```
+
+Needs Rust 1.85 or newer. It starts no other programs: PDF previews are rendered in-process,
+Ctrl+V reads the clipboard itself (files copied in the file manager, or a screenshot), and
+attachments open with their default app through the desktop portal (`xdg-desktop-portal`). The
+Splitwise key is kept in the desktop keyring (Secret Service: GNOME Keyring, KWallet).
+
+On Windows the Splitwise key goes to the Credential Manager, Ctrl+V pastes files copied in
+Explorer or a screenshot, and attachments open with their default app.
+
+To build the Windows version on Linux (with `rustup` and the `mingw-w64-gcc` package):
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+wine target/x86_64-pc-windows-gnu/release/ledgerly-app.exe --screenshots shots   # the check, under Wine
+```
+
+`packaging/windows/build-msi.sh` builds the Windows installer, `ledgerly-<version>.msi` (it also
+needs `msitools` for `wixl`). It installs for the current user without an administrator prompt,
+adds a Start menu shortcut and opens `.ofx`, `.qfx` and `.qbo` files in Ledgerly. To sign the
+`.exe` files and the `.msi`, set `LEDGERLY_SIGN_CERT` and `LEDGERLY_SIGN_KEY` to a PEM code-signing
+certificate and key (and optionally `LEDGERLY_SIGN_TIMESTAMP` to a timestamp server); signing uses
+`osslsigncode`.
+
+On Arch Linux, `packaging/arch/PKGBUILD` builds a package from the checkout:
+
+```sh
+cd packaging/arch && makepkg -si
+```
+
+Data lives in `~/.local/share/ledgerly` (the database and attachments), settings in
+`~/.config/ledgerly` and previews in `~/.cache/ledgerly`.
+
+## Development
+
+- `cargo test` runs the unit tests.
+- `ledgerly-app --screenshots <folder>` drives every page without a display, on the demo
+  household, checks the results and saves screenshots.
+- [docs/DESIGN.md](docs/DESIGN.md) describes how it is put together.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Third-party components and their licences are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

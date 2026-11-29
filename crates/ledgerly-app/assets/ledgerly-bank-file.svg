@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Bank statement files (OFX, QFX): a page with ledger rows and Ledgerly's coin. -->
+  <defs>
+    <linearGradient id="page-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
+    <linearGradient id="header-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#707cf7" />
+      <stop offset="100%" stop-color="#535ee6" />
+    </linearGradient>
+    <linearGradient id="coin-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#e08e0b" />
+    </linearGradient>
+  </defs>
+
+  <!-- Page with a folded corner -->
+  <path d="M 112 24 H 328 L 424 120 V 456 A 32 32 0 0 1 392 488 H 112 A 32 32 0 0 1 80 456 V 56 A 32 32 0 0 1 112 24 Z" fill="url(#page-grad)" stroke="#94a3b8" stroke-width="8" stroke-linejoin="round" />
+  <path d="M 328 24 V 96 A 24 24 0 0 0 352 120 H 424 Z" fill="#cbd5e1" stroke="#94a3b8" stroke-width="8" stroke-linejoin="round" />
+
+  <!-- Header band and ledger rows -->
+  <rect x="120" y="72" width="168" height="40" rx="12" fill="url(#header-grad)" />
+  <rect x="120" y="160" width="248" height="28" rx="14" fill="#94a3b8" />
+  <rect x="120" y="216" width="200" height="28" rx="14" fill="#94a3b8" />
+  <rect x="120" y="272" width="152" height="28" rx="14" fill="#22c58b" />
+
+  <!-- Ledgerly's coin, smaller -->
+  <g transform="translate(352 392) scale(0.68) translate(-344 -348)">
+    <circle cx="344" cy="348" r="132" fill="url(#coin-grad)" />
+    <circle cx="344" cy="348" r="127" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="6" />
+    <g transform="translate(0, 7)" opacity="0.24">
+      <rect x="331" y="242" width="26" height="46" rx="13" fill="#78350f" />
+      <rect x="331" y="408" width="26" height="46" rx="13" fill="#78350f" />
+      <path d="M 380 308 A 36 34 0 1 0 344 348 A 36 34 0 1 1 308 388" fill="none" stroke="#78350f" stroke-width="34" stroke-linecap="round" />
+    </g>
+    <rect x="331" y="242" width="26" height="46" rx="13" fill="#ffffff" />
+    <rect x="331" y="408" width="26" height="46" rx="13" fill="#ffffff" />
+    <path d="M 380 308 A 36 34 0 1 0 344 348 A 36 34 0 1 1 308 388" fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" />
+  </g>
+</svg>

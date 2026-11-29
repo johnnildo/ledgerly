@@ -1,0 +1,72 @@
+import { Palette } from "std-widgets.slint";
+
+// Design tokens. Every colour exists in a light and a dark variant and follows the desktop's
+// colour scheme (Palette.color-scheme), so nothing here depends on COSMIC.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    out property <color> bg: dark ? #0e1014 : #f5f6f8;
+    out property <color> surface: dark ? #15181e : #ffffff;
+    out property <color> surface-alt: dark ? #1d2129 : #f1f3f6;
+    out property <color> hover: dark ? #1b1f26 : #f6f7fa;
+    out property <color> border: dark ? #262b34 : #e5e8ed;
+    out property <color> text: dark ? #e8eaef : #151820;
+    out property <color> text-muted: dark ? #9099a8 : #5f6b7d;
+    out property <color> text-faint: dark ? #646d7c : #97a1b0;
+    out property <color> accent: dark ? #8291ff : #4e5bd6;
+    out property <color> accent-hover: dark ? #96a3ff : #414dc4;
+    out property <color> accent-soft: dark ? #8291ff.with-alpha(0.15) : #4e5bd6.with-alpha(0.09);
+    out property <color> on-accent: #ffffff;
+    out property <color> positive: dark ? #4cd496 : #138a55;
+    out property <color> negative: dark ? #ff8080 : #cf3a3a;
+    out property <color> warning: dark ? #f3b552 : #9a5b00;
+    out property <color> warning-soft: dark ? #f3b552.with-alpha(0.12) : #fff3df;
+    out property <color> info-soft: dark ? #8291ff.with-alpha(0.10) : #eef0ff;
+
+    // Account dots: picked per account name, stable across runs.
+    out property <[color]> chips: dark
+        ? [#8291ff, #4cd496, #f3b552, #ff8080, #5fcbe6, #c792ff, #ff9f5c, #a3b5c9]
+        : [#4e5bd6, #138a55, #c27c00, #cf3a3a, #1b8fb3, #8a4fd6, #d4662a, #64748b];
+
+    out property <string> font: "Inter Variable";
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 12px;
+    out property <length> font-md: 13px;
+    out property <length> font-lg: 15px;
+    out property <length> font-xl: 24px;
+    out property <length> font-stat: 20px;
+
+    out property <length> radius: 12px;
+    out property <length> radius-sm: 8px;
+    out property <length> page-padding: 28px;
+    out property <length> sidebar-width: 224px;
+    out property <length> row-height: 50px;
+}
+
+// Simple 24x24 stroke icons drawn as SVG paths.
+export global Icons {
+    out property <string> register: "M4 6h16 M4 12h16 M4 18h11";
+    out property <string> tag: "M3.5 3.5h8.5l9 9-8.5 8.5-9-9z M8 8h0.01";
+    out property <string> search: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20.5 20.5l-4.5-4.5";
+    out property <string> plus: "M12 5v14 M5 12h14";
+    out property <string> check: "M5 12.5l4.5 4.5 9.5-10";
+    out property <string> chevron-down: "M6 9l6 6 6-6";
+    out property <string> paperclip: "M17 6V16C17 18.8 14.8 21 12 21C9.2 21 7 18.8 7 16V5C7 3.3 8.3 2 10 2C11.7 2 13 3.3 13 5V15C13 15.6 12.6 16 12 16C11.4 16 11 15.6 11 15V7";
+    out property <string> trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6";
+    out property <string> external: "M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6";
+    out property <string> close: "M6 6l12 12 M18 6L6 18";
+    out property <string> file: "M14 3H6v18h12V7z M14 3v4h4";
+    out property <string> bank: "M3 10l9-6 9 6 M5 10v8 M9.5 10v8 M14.5 10v8 M19 10v8 M3 20.5h18";
+    out property <string> budget: "M4 20V11 M10 20V5 M16 20v-6 M21 20.5H3";
+    out property <string> calendar: "M4 6h16v14H4z M4 10h16 M8 3v5 M16 3v5";
+    out property <string> chevron-left: "M15 6l-6 6 6 6";
+    out property <string> chevron-right: "M9 6l6 6-6 6";
+    out property <string> note: "M5 4h14v11l-5 5H5z M14 20v-5h5 M8.5 9h7 M8.5 12.5h4";
+    out property <string> rollover: "M16 3l3 3-3 3 M19 6H8v5 M8 21l-3-3 3-3 M5 18h11v-5";
+    out property <string> grip: "M5 9h14 M5 15h14";
+    out property <string> pencil: "M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4";
+    out property <string> settings: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z";
+    out property <string> report: "M4 4v16h16 M8 15l3.5-4 3 2.5L20 7";
+    out property <string> trend: "M3 17l6-6 4 4 8-8 M15 7h6v6";
+    out property <string> wand: "M4 20l10-10 M13 5l1-2 1 2 2 1-2 1-1 2-1-2-2-1z M18 11l.7-1.3 1.3-.7-1.3-.7-.7-1.3-.7 1.3-1.3.7 1.3.7z";
+}

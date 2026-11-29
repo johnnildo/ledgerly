@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Design by Gemini (18-Nov-2026); the S of the dollar sign made symmetric around the coin centre. -->
+  <defs>
+    <linearGradient id="sheet-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155" />
+      <stop offset="100%" stop-color="#1e293b" />
+    </linearGradient>
+    <linearGradient id="header-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#707cf7" />
+      <stop offset="100%" stop-color="#535ee6" />
+    </linearGradient>
+    <linearGradient id="coin-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#e08e0b" />
+    </linearGradient>
+  </defs>
+
+  <!-- Flat Register Card -->
+  <rect x="52" y="44" width="336" height="416" rx="44" fill="url(#sheet-grad)" />
+  <rect x="55" y="47" width="330" height="410" rx="41" fill="none" stroke="#94a3b8" stroke-opacity="0.32" stroke-width="6" />
+
+  <!-- Indigo Header Band -->
+  <path d="M 96 44 H 344 C 368 44 388 64 388 88 V 140 H 52 V 88 C 52 64 72 44 96 44 Z" fill="url(#header-grad)" />
+
+  <!-- Two Chunky High-Contrast Rows -->
+  <rect x="92" y="188" width="184" height="44" rx="22" fill="#94a3b8" />
+  <rect x="92" y="270" width="152" height="48" rx="24" fill="#22c58b" />
+
+  <!-- Flat Gold Coin -->
+  <circle cx="344" cy="348" r="132" fill="url(#coin-grad)" />
+  <circle cx="344" cy="348" r="127" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="6" />
+
+  <!-- Subtle Crisp Glyph Drop Shadow -->
+  <g transform="translate(0, 7)" opacity="0.24">
+    <rect x="331" y="242" width="26" height="46" rx="13" fill="#78350f" />
+    <rect x="331" y="408" width="26" height="46" rx="13" fill="#78350f" />
+    <path d="M 380 308 A 36 34 0 1 0 344 348 A 36 34 0 1 1 308 388" fill="none" stroke="#78350f" stroke-width="34" stroke-linecap="round" />
+  </g>
+
+  <!-- Bold Rounded Dollar Sign with Split Top/Bottom Stems -->
+  <rect x="331" y="242" width="26" height="46" rx="13" fill="#ffffff" />
+  <rect x="331" y="408" width="26" height="46" rx="13" fill="#ffffff" />
+  <path d="M 380 308 A 36 34 0 1 0 344 348 A 36 34 0 1 1 308 388" fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" />
+</svg>

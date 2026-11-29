@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ledgerly
+GenericName=Personal finance
+Comment=Transactions, categories and budgets
+Exec=@EXEC@ %F
+Icon=ledgerly
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=ledgerly
+MimeType=application/x-ofx;application/vnd.intu.qfx;

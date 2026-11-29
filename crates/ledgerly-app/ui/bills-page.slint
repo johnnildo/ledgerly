@@ -1,0 +1,402 @@
+import { ComboBox, ListView, Switch } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+import { Stat, StatTile } from "budget-page.slint";
+
+// state: 0 coming up, 1 paid, 2 late, 3 nothing this month.
+export struct BillRow {
+    id: int,
+    name: string,
+    schedule: string,
+    account: string,
+    category: string,
+    amount: string,
+    positive: bool,
+    next: string,
+    status: string,
+    state: int,
+}
+
+// A category that may be shared through the account a settle-up pays out.
+export struct SharedRow {
+    category-id: int,
+    name: string,
+    shared: bool,
+    // "auto ≈ +$380/mo": what the last three months give.
+    auto: string,
+    // Typed by hand; "" uses the automatic amount.
+    usual: string,
+}
+
+export global BillsUi {
+    in property <string> summary;
+    in property <[Stat]> stats;
+    in property <[BillRow]> rows;
+    in property <string> message;
+    in property <bool> message-warning;
+
+    // The editor: edit-id -1 adds a bill.
+    in-out property <bool> editing;
+    in-out property <int> edit-id: -1;
+    in-out property <string> e-name;
+    in-out property <string> e-amount;
+    in-out property <bool> e-income;
+    in-out property <int> e-account;
+    in-out property <int> e-category;
+    in-out property <int> e-repeat;
+    in-out property <string> e-start;
+    in-out property <string> e-until;
+    in-out property <string> e-match;
+    in property <string> e-message;
+    in property <[string]> accounts;
+    in property <[string]> categories;
+    in property <[string]> repeats;
+    // "Fixed amount", then "Settles <account>" for each account it could settle.
+    in property <[string]> settle-choices;
+    in-out property <int> e-settles;
+    // What the chosen "Amount is" means: 0 a fixed amount, 1 a settle-up, 2 a card statement.
+    in property <int> e-kind;
+    // A card statement: the day of the month it closes.
+    in-out property <string> e-closing;
+    in-out property <string> e-window;
+    in property <[SharedRow]> e-shared;
+    callback settles-changed(int);
+    callback shared-toggled(int);
+    callback shared-usual-edited(int, string);
+
+    callback edit(int);
+    callback save();
+    callback delete();
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 6px;
+    Text { text: root.label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+    @children
+    if root.hint != "": Text { text: root.hint; font-size: Theme.font-xs; color: Theme.text-faint; wrap: word-wrap; }
+}
+
+component StatusPill inherits Rectangle {
+    in property <string> text;
+    in property <int> state;
+    width: label.preferred-width + 16px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.state == 1 ? Theme.positive.with-alpha(0.12) : (root.state == 2 ? Theme.negative.with-alpha(0.12) : Theme.surface-alt);
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-xs;
+        font-weight: 650;
+        color: root.state == 1 ? Theme.positive : (root.state == 2 ? Theme.negative : Theme.text-muted);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component BillsPage inherits VerticalLayout {
+    property <length> gap: 16px;
+    padding: Theme.page-padding;
+    spacing: 18px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text { text: "Bills"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+            Text { text: BillsUi.summary; font-size: Theme.font-md; color: Theme.text-muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            PrimaryButton { text: "New bill"; icon: Icons.plus; clicked => { BillsUi.edit(-1); } }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 14px;
+        for s in BillsUi.stats: StatTile { stat: s; }
+    }
+
+    if BillsUi.message != "": Banner { text: BillsUi.message; warning: BillsUi.message-warning; }
+
+    Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 14px;
+                padding-left: 20px;
+                Text {
+                    text: "Scheduled payments and paycheques. They fill the budget's plan and are ticked off when an imported transaction matches.";
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+            Divider { }
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: root.gap;
+                    HeaderCell { horizontal-stretch: 1; text: "BILL"; }
+                    HeaderCell { width: 170px; text: "ACCOUNT"; }
+                    HeaderCell { width: 120px; text: "NEXT"; }
+                    HeaderCell { width: 150px; text: "THIS MONTH"; }
+                    HeaderCell { width: 120px; text: "AMOUNT"; align: right; }
+                }
+            }
+            Divider { }
+            ListView {
+                vertical-stretch: 1;
+                for b in BillsUi.rows: Rectangle {
+                    height: 56px;
+                    background: btouch.has-hover ? Theme.hover : transparent;
+                    btouch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { BillsUi.edit(b.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: root.gap;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            Text { text: b.name; font-size: Theme.font-md; font-weight: 600; color: Theme.text; overflow: elide; }
+                            Text {
+                                text: b.category != "" ? b.schedule + " · " + b.category : b.schedule;
+                                font-size: Theme.font-xs;
+                                color: Theme.text-faint;
+                                overflow: elide;
+                            }
+                        }
+                        Text { width: 170px; text: b.account; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; vertical-alignment: center; }
+                        Text { width: 120px; text: b.next; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+                        VerticalLayout {
+                            width: 150px;
+                            alignment: center;
+                            HorizontalLayout {
+                                alignment: start;
+                                StatusPill { text: b.status; state: b.state; }
+                            }
+                        }
+                        Text {
+                            width: 120px;
+                            text: b.amount;
+                            font-size: Theme.font-md;
+                            font-weight: 650;
+                            color: b.positive ? Theme.positive : Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.6;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Adds or changes one bill.
+export component BillEditor inherits Rectangle {
+    callback close;
+    background: Theme.surface;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000040;
+
+    public function focus-panel() {
+        name.focus-input();
+    }
+
+    TouchArea { }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        HorizontalLayout {
+            Text {
+                horizontal-stretch: 1;
+                text: BillsUi.edit-id < 0 ? "New bill" : "Edit bill";
+                font-size: Theme.font-lg;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            IconButton { icon: Icons.close; clicked => { root.close(); } }
+        }
+        Field {
+            label: "NAME";
+            name := InputField { text <=> BillsUi.e-name; placeholder: "Mortgage, Paycheque, Hydro…"; }
+        }
+        Field {
+            label: "AMOUNT IS";
+            ComboBox {
+                model: BillsUi.settle-choices;
+                current-index <=> BillsUi.e-settles;
+                selected => { BillsUi.settles-changed(self.current-index); }
+            }
+        }
+        if BillsUi.e-kind == 2: Text {
+            text: "The bill's dates are the days you pay; each pays the statement that closed before. Once a statement has closed its amount is known (the card's balance that day, less what you paid since); before that it is estimated from the cycle's charges, the card's bills and your usual spending.";
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            wrap: word-wrap;
+        }
+        if BillsUi.e-kind == 1: Text {
+            text: "Estimated: the shared account's balance, its fixed bills still to come, and what the shared categories below usually add for the rest of the period. It counts as paid when the shared account records the payment.";
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            wrap: word-wrap;
+        }
+        if BillsUi.e-kind == 0: HorizontalLayout {
+            spacing: 12px;
+            Field {
+                horizontal-stretch: 1;
+                label: "AMOUNT";
+                InputField { text <=> BillsUi.e-amount; placeholder: "1,850.00"; }
+            }
+            Field {
+                label: "MONEY";
+                Rectangle {
+                    height: 36px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: BillsUi.e-income ? "Comes in" : "Goes out"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; }
+                        Switch { checked <=> BillsUi.e-income; }
+                    }
+                }
+            }
+        }
+        Field {
+            label: "REPEATS";
+            ComboBox { model: BillsUi.repeats; current-index <=> BillsUi.e-repeat; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Field {
+                horizontal-stretch: 1;
+                label: "FIRST DATE";
+                InputField { text <=> BillsUi.e-start; placeholder: "2026-12-01"; }
+            }
+            Field {
+                horizontal-stretch: 1;
+                label: "ENDS (OPTIONAL)";
+                InputField { text <=> BillsUi.e-until; placeholder: "2027-06-30"; }
+            }
+        }
+        Text {
+            text: "Monthly bills fall on the first date's day; the 31st means the last day of each month.";
+            font-size: Theme.font-xs;
+            color: Theme.text-faint;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Field {
+                horizontal-stretch: 1;
+                label: BillsUi.e-kind == 1 ? "PAID INTO" : (BillsUi.e-kind == 2 ? "PAID FROM" : "ACCOUNT");
+                ComboBox { model: BillsUi.accounts; current-index <=> BillsUi.e-account; }
+            }
+            Field {
+                label: "WITHIN (DAYS)";
+                InputField { width: 110px; text <=> BillsUi.e-window; placeholder: "6"; }
+            }
+        }
+        if BillsUi.e-kind == 2: Field {
+            label: "STATEMENT CLOSES ON DAY";
+            hint: "The day the card's statement closes, as printed on it.";
+            InputField { width: 110px; text <=> BillsUi.e-closing; placeholder: "12"; }
+        }
+        if BillsUi.e-kind == 0: Field {
+            label: "CATEGORY";
+            hint: "Budget plans for this category can come from its bills.";
+            ComboBox { model: BillsUi.categories; current-index <=> BillsUi.e-category; }
+        }
+        if BillsUi.e-kind != 1: Field {
+            label: "MATCHES PAYEE CONTAINING";
+            hint: "Text the bank shows for it, e.g. HYDRO. Left empty, a payment in the same category within 15% of the amount counts.";
+            InputField { text <=> BillsUi.e-match; placeholder: "optional"; }
+        }
+        if BillsUi.e-kind == 1: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+            Text { text: "SHARED CATEGORIES · USUAL PER MONTH"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            Text {
+                text: "Tick what you split through this account. Leave the amount empty to use the last three months, or type your own.";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                wrap: word-wrap;
+            }
+            ListView {
+                vertical-stretch: 1;
+                min-height: 140px;
+                for c[i] in BillsUi.e-shared: Rectangle {
+                    height: 40px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: c.shared ? Theme.accent : Theme.border;
+                                background: c.shared ? Theme.accent : transparent;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { BillsUi.shared-toggled(i); }
+                                }
+                                if c.shared: Icon { x: 2px; y: 2px; width: 12px; height: 12px; data: Icons.check; color: Theme.on-accent; }
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: c.name;
+                            font-size: Theme.font-sm;
+                            color: c.shared ? Theme.text : Theme.text-muted;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            InputField {
+                                width: 150px;
+                                text: c.usual;
+                                placeholder: c.auto;
+                                edited(text) => { BillsUi.shared-usual-edited(i, text); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if BillsUi.e-message != "": Banner { text: BillsUi.e-message; warning: true; }
+        HorizontalLayout {
+            spacing: 10px;
+            if BillsUi.edit-id >= 0: GhostButton { text: "Delete"; clicked => { BillsUi.delete(); } }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton { text: "Cancel"; clicked => { root.close(); } }
+            PrimaryButton { text: "Save"; clicked => { BillsUi.save(); } }
+        }
+        if BillsUi.e-kind != 1: Rectangle { vertical-stretch: 1; }
+    }
+}

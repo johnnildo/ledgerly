@@ -1,0 +1,1158 @@
+//! Budget: a plan per category per month, kept as entered. Nothing is zeroed when a month ends;
+//! the year forecast is computed instead (actual for months that are over, the plan for the
+//! rest). Notes explain a month or one category in a month. Bills are scheduled items that feed
+//! the plan, show what is still due, and are matched to imported transactions.
+//!
+//! Amounts are signed like transactions: an expense plan is negative, an income plan positive.
+//! A line's balance is actual − plan (+ carry-over), so positive is good for both.
+
+use crate::db::{Db, Tx, is_non_budget};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{Datelike, Days, NaiveDate};
+use rusqlite::{OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Month {
+    pub year: i32,
+    /// 1–12.
+    pub month: u32,
+}
+
+impl Month {
+    pub fn new(year: i32, month: u32) -> Self {
+        assert!((1..=12).contains(&month), "month {month}");
+        Self { year, month }
+    }
+
+    pub fn of(d: NaiveDate) -> Self {
+        Self::new(d.year(), d.month())
+    }
+
+    pub fn today() -> Self {
+        Self::of(chrono::Local::now().date_naive())
+    }
+
+    /// "2026-11".
+    pub fn parse(s: &str) -> Option<Self> {
+        let (y, m) = s.trim().split_once('-')?;
+        let (y, m) = (y.parse().ok()?, m.get(..2).unwrap_or(m).parse().ok()?);
+        (1..=12).contains(&m).then(|| Self::new(y, m))
+    }
+
+    pub fn add(self, n: i32) -> Self {
+        let i = self.year * 12 + self.month as i32 - 1 + n;
+        Self::new(i.div_euclid(12), (i.rem_euclid(12) + 1) as u32)
+    }
+
+    pub fn first_day(self) -> NaiveDate {
+        NaiveDate::from_ymd_opt(self.year, self.month, 1).expect("valid month")
+    }
+
+    pub fn last_day(self) -> NaiveDate {
+        self.add(1).first_day().pred_opt().expect("not the first day ever")
+    }
+
+    /// "November 2026".
+    pub fn label(self) -> String {
+        self.first_day().format("%B %Y").to_string()
+    }
+
+    /// "Nov".
+    pub fn short(self) -> String {
+        self.first_day().format("%b").to_string()
+    }
+}
+
+impl fmt::Display for Month {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
+/// How a category takes part in the budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Income,
+    Fixed,
+    Variable,
+    /// An expense not marked fixed or variable.
+    Expense,
+    /// Left out: Transfer, Split, Equity, or set by the user (e.g. investment growth).
+    Off,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Income => "income",
+            Kind::Fixed => "fixed",
+            Kind::Variable => "variable",
+            Kind::Expense => "expense",
+            Kind::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_lowercase().as_str() {
+            "income" => Kind::Income,
+            "fixed" => Kind::Fixed,
+            "variable" => Kind::Variable,
+            "expense" | "" => Kind::Expense,
+            "off" => Kind::Off,
+            _ => return None,
+        })
+    }
+
+    pub fn is_expense(self) -> bool {
+        matches!(self, Kind::Fixed | Kind::Variable | Kind::Expense)
+    }
+}
+
+/// The kind of a category: built-in rules first, then what the user stored, then the name.
+pub fn kind_of(name: &str, stored: &str) -> Kind {
+    if is_non_budget(name) {
+        return Kind::Off;
+    }
+    match Kind::parse(stored) {
+        Some(k) if !stored.trim().is_empty() => k,
+        _ if name.eq_ignore_ascii_case("Income") || name.to_lowercase().starts_with("income:") => Kind::Income,
+        _ => Kind::Expense,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetCategory {
+    pub id: i64,
+    pub name: String,
+    pub archived: bool,
+    pub kind: Kind,
+    /// Unspent (or overspent) money carries into the next month.
+    pub rollover: bool,
+    pub tx_count: i64,
+    pub last_date: Option<String>,
+}
+
+/// Category id used for transactions without a category.
+pub const UNCATEGORISED: i64 = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Every {
+    Week,
+    Month,
+    Year,
+}
+
+impl Every {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Every::Week => "week",
+            Every::Month => "month",
+            Every::Year => "year",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_lowercase().as_str() {
+            "week" | "weekly" => Every::Week,
+            "month" | "monthly" => Every::Month,
+            "year" | "yearly" => Every::Year,
+            _ => return None,
+        })
+    }
+}
+
+/// A scheduled payment or deposit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bill {
+    pub id: i64,
+    pub name: String,
+    /// Empty when any account will do.
+    pub account: String,
+    /// Empty when uncategorised.
+    pub category: String,
+    pub category_id: Option<i64>,
+    /// Signed: negative for a bill, positive for a paycheque.
+    pub amount_cents: i64,
+    pub every: Every,
+    /// Every `interval` weeks, months or years.
+    pub interval: u32,
+    /// The first occurrence; monthly bills fall on its day of the month (the last day when the
+    /// month is shorter), so a bill starting on the 31st falls on every month's last day.
+    pub start: NaiveDate,
+    pub until: Option<NaiveDate>,
+    /// Text the bank payee or memo contains ("HYDRO"); empty matches by category and amount.
+    pub matcher: String,
+    /// A settle-up: pays out the balance of this shared account (e.g. a Splitwise account);
+    /// its amount is estimated (see cashflow::estimate_settle). Empty for a fixed bill.
+    pub settles: String,
+    pub settles_id: Option<i64>,
+    /// How many days from its date a payment may land and still count; None: the default for
+    /// its schedule.
+    pub window_days: Option<u32>,
+    /// A card payment: pays this card's statement (see cashflow::estimate_statement); empty
+    /// otherwise.
+    pub card: String,
+    pub card_id: Option<i64>,
+    /// The day of the month the card's statement closes.
+    pub closing_day: Option<u32>,
+}
+
+pub(crate) fn clamp_day(year: i32, month: u32, day: u32) -> NaiveDate {
+    let m = Month::new(year, month);
+    NaiveDate::from_ymd_opt(year, month, day).unwrap_or_else(|| m.last_day())
+}
+
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, 11) | (2, 12) | (3, 13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+impl Bill {
+    /// Dates it falls on between `from` and `to`, both included.
+    pub fn occurrences(&self, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+        let to = self.until.map_or(to, |u| u.min(to));
+        let mut out = Vec::new();
+        let n = self.interval.max(1);
+        match self.every {
+            Every::Week => {
+                let step = 7 * u64::from(n);
+                let mut d = self.start;
+                if d < from {
+                    let behind = (from - d).num_days() as u64;
+                    d = d + Days::new(behind.div_ceil(step) * step);
+                }
+                while d <= to {
+                    out.push(d);
+                    d = d + Days::new(step);
+                }
+            }
+            Every::Month | Every::Year => {
+                let n = if self.every == Every::Year { 12 * n } else { n };
+                let first = Month::of(self.start);
+                let mut k = 0;
+                if Month::of(from) > first {
+                    let gap = (Month::of(from).year - first.year) * 12 + Month::of(from).month as i32 - first.month as i32;
+                    k = (gap.max(0) as u32 / n) * n;
+                }
+                loop {
+                    let m = first.add(k as i32);
+                    let d = clamp_day(m.year, m.month, self.start.day());
+                    if d > to {
+                        break;
+                    }
+                    if d >= from && d >= self.start {
+                        out.push(d);
+                    }
+                    k += n;
+                }
+            }
+        }
+        out
+    }
+
+    /// "Monthly on the 1st", "Every 2 weeks (Fridays)", "Yearly on 15 Mar".
+    pub fn describe(&self) -> String {
+        let n = self.interval.max(1);
+        match self.every {
+            Every::Month => {
+                let day = if self.start.day() >= 31 { "last day".to_string() } else { ordinal(self.start.day()) };
+                if n == 1 { format!("Monthly on the {day}") } else { format!("Every {n} months on the {day}") }
+            }
+            Every::Week => {
+                let weekday = self.start.format("%As");
+                if n == 1 { format!("Weekly ({weekday})") } else { format!("Every {n} weeks ({weekday})") }
+            }
+            Every::Year => {
+                let on = self.start.format("%-d %b");
+                if n == 1 { format!("Yearly on {on}") } else { format!("Every {n} years on {on}") }
+            }
+        }
+    }
+
+    /// How far from its date a payment may land and still count, in days.
+    /// How far from its date a payment may land and still count, in days.
+    pub fn window(&self) -> i64 {
+        if let Some(w) = self.window_days {
+            return i64::from(w);
+        }
+        match self.every {
+            Every::Week => 2,
+            Every::Month => 6,
+            Every::Year => 10,
+        }
+    }
+
+    pub fn is_settle_up(&self) -> bool {
+        !self.settles.is_empty()
+    }
+
+    pub fn is_card(&self) -> bool {
+        !self.card.is_empty()
+    }
+
+    fn matches(&self, tx: &Tx) -> bool {
+        // A settle-up is paid when the shared account records a payment (a Transfer), whatever
+        // the bank shows and whoever sent it.
+        if self.is_settle_up() {
+            return tx.account.eq_ignore_ascii_case(&self.settles) && tx.category.eq_ignore_ascii_case(crate::db::TRANSFER);
+        }
+        if !self.account.is_empty() && !tx.account.eq_ignore_ascii_case(&self.account) {
+            return false;
+        }
+        if self.amount_cents != 0 && tx.amount_cents.signum() != self.amount_cents.signum() {
+            return false;
+        }
+        if !self.matcher.trim().is_empty() {
+            let m = self.matcher.trim().to_lowercase();
+            return tx.payee.to_lowercase().contains(&m) || tx.memo.to_lowercase().contains(&m);
+        }
+        let same_category = self.category_id.is_some() && tx.category_id == self.category_id;
+        let close = (tx.amount_cents - self.amount_cents).abs() * 100 <= self.amount_cents.abs() * 15;
+        same_category && close
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Paid { tx_id: String, date: NaiveDate, amount_cents: i64 },
+    /// Today or later, or at most three days late.
+    Upcoming,
+    Late,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// Index into the bills slice.
+    pub bill: usize,
+    pub date: NaiveDate,
+    pub status: Status,
+}
+
+/// Every occurrence of `bills` between `from` and `to`, each matched to at most one transaction
+/// (the closest in date), each transaction used once.
+pub fn match_bills(bills: &[Bill], txs: &[Tx], from: NaiveDate, to: NaiveDate, today: NaiveDate) -> Vec<Due> {
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut out: Vec<Due> = bills
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| b.occurrences(from, to).into_iter().map(move |d| Due { bill: i, date: d, status: Status::Upcoming }))
+        .collect();
+    out.sort_by_key(|d| (d.date, d.bill));
+    for due in &mut out {
+        let bill = &bills[due.bill];
+        let w = bill.window();
+        let best = txs
+            .iter()
+            .filter(|t| !used.contains(t.id.as_str()) && bill.matches(t))
+            .filter_map(|t| {
+                let d = NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()?;
+                let gap = (d - due.date).num_days().abs();
+                (gap <= w).then_some((gap, d, t))
+            })
+            .min_by_key(|(gap, d, _)| (*gap, *d));
+        due.status = match best {
+            Some((_, d, t)) => {
+                used.insert(t.id.as_str());
+                Status::Paid { tx_id: t.id.clone(), date: d, amount_cents: t.amount_cents }
+            }
+            None if (today - due.date).num_days() > 3 => Status::Late,
+            None => Status::Upcoming,
+        };
+    }
+    out
+}
+
+/// Where a suggested plan comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    LastMonth,
+    /// The same month a year earlier: its plan, or what was spent when there was none.
+    LastYear,
+    Average3,
+    Average12,
+    Bills,
+}
+
+/// Everything the budget screens need, read once.
+#[derive(Debug, Default, Clone)]
+pub struct BudgetData {
+    pub categories: Vec<BudgetCategory>,
+    pub plans: HashMap<(Month, i64), i64>,
+    /// Sum of transactions per month and category; Off categories are left out.
+    pub actuals: HashMap<(Month, i64), i64>,
+    /// Category 0 holds the note for the whole month.
+    pub notes: HashMap<(Month, i64), String>,
+    pub bills: Vec<Bill>,
+    pub ordering: crate::order::Ordering,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub category_id: i64,
+    pub name: String,
+    pub kind: Kind,
+    pub archived: bool,
+    pub rollover: bool,
+    pub plan: i64,
+    pub actual: i64,
+    /// Balance carried in from earlier months (rollover categories only).
+    pub carry: i64,
+    pub note: String,
+    /// What this month's bills in this category add up to.
+    pub bills: i64,
+}
+
+impl Line {
+    /// Positive: under budget (expense) or more came in than planned (income).
+    pub fn balance(&self) -> i64 {
+        self.actual - self.plan + self.carry
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub income_plan: i64,
+    pub income_actual: i64,
+    pub expense_plan: i64,
+    pub expense_actual: i64,
+    pub fixed_plan: i64,
+    pub fixed_actual: i64,
+    pub variable_plan: i64,
+    pub variable_actual: i64,
+    /// Spending in categories without a plan this month.
+    pub unplanned: i64,
+}
+
+impl Totals {
+    pub fn add(&mut self, l: &Line) {
+        match l.kind {
+            Kind::Income => {
+                self.income_plan += l.plan;
+                self.income_actual += l.actual;
+            }
+            Kind::Off => {}
+            k => {
+                self.expense_plan += l.plan;
+                self.expense_actual += l.actual;
+                if k == Kind::Fixed {
+                    self.fixed_plan += l.plan;
+                    self.fixed_actual += l.actual;
+                }
+                if k == Kind::Variable {
+                    self.variable_plan += l.plan;
+                    self.variable_actual += l.actual;
+                }
+                if l.plan == 0 {
+                    self.unplanned += l.actual;
+                }
+            }
+        }
+    }
+
+    pub fn net_plan(&self) -> i64 {
+        self.income_plan + self.expense_plan
+    }
+
+    pub fn net_actual(&self) -> i64 {
+        self.income_actual + self.expense_actual
+    }
+}
+
+fn round_dollars(cents: i64) -> i64 {
+    ((cents as f64 / 100.0).round() as i64) * 100
+}
+
+impl BudgetData {
+    fn category(&self, id: i64) -> Option<&BudgetCategory> {
+        self.categories.iter().find(|c| c.id == id)
+    }
+
+    fn kind(&self, id: i64) -> Kind {
+        if id == UNCATEGORISED { Kind::Expense } else { self.category(id).map_or(Kind::Off, |c| c.kind) }
+    }
+
+    pub fn plan(&self, m: Month, id: i64) -> i64 {
+        self.plans.get(&(m, id)).copied().unwrap_or(0)
+    }
+
+    pub fn actual(&self, m: Month, id: i64) -> i64 {
+        self.actuals.get(&(m, id)).copied().unwrap_or(0)
+    }
+
+    /// Categories that belong on the budget for `from..=to`: everything with a plan or money in
+    /// that period, plus active ones used in the twelve months before (or never used: new ones).
+    /// Income first, then in the user's order; Uncategorised last.
+    pub fn visible(&self, from: Month, to: Month) -> Vec<i64> {
+        let since = from.add(-12).first_day().format("%Y-%m-%d").to_string();
+        let in_period = |id: i64| {
+            let mut m = from;
+            while m <= to {
+                if self.plan(m, id) != 0 || self.actual(m, id) != 0 {
+                    return true;
+                }
+                m = m.add(1);
+            }
+            false
+        };
+        let mut ids: Vec<&BudgetCategory> = self
+            .categories
+            .iter()
+            .filter(|c| c.kind != Kind::Off)
+            .filter(|c| {
+                in_period(c.id)
+                    || (!c.archived && (c.tx_count == 0 || c.last_date.as_deref().is_some_and(|d| d >= since.as_str())))
+            })
+            .collect();
+        ids.sort_by_cached_key(|c| (c.kind != Kind::Income, self.ordering.key(&c.name)));
+        let mut out: Vec<i64> = ids.into_iter().map(|c| c.id).collect();
+        if in_period(UNCATEGORISED) {
+            out.push(UNCATEGORISED);
+        }
+        out
+    }
+
+    /// Balance carried into `m`: for a rollover category, every earlier month's actual − plan
+    /// since its first plan.
+    pub fn carry_in(&self, id: i64, m: Month) -> i64 {
+        if !self.category(id).is_some_and(|c| c.rollover) {
+            return 0;
+        }
+        let Some(first) = self.plans.keys().filter(|(pm, c)| *c == id && *pm < m).map(|(pm, _)| *pm).min() else { return 0 };
+        let mut carry = 0;
+        let mut k = first;
+        while k < m {
+            carry += self.actual(k, id) - self.plan(k, id);
+            k = k.add(1);
+        }
+        carry
+    }
+
+    pub fn bills_in(&self, id: i64, m: Month) -> i64 {
+        self.bills
+            .iter()
+            .filter(|b| b.category_id == Some(id))
+            .map(|b| b.amount_cents * b.occurrences(m.first_day(), m.last_day()).len() as i64)
+            .sum()
+    }
+
+    pub fn line(&self, id: i64, m: Month) -> Line {
+        let c = self.category(id);
+        Line {
+            category_id: id,
+            name: c.map_or_else(|| "Uncategorised".to_string(), |c| c.name.clone()),
+            kind: self.kind(id),
+            archived: c.is_some_and(|c| c.archived),
+            rollover: c.is_some_and(|c| c.rollover),
+            plan: self.plan(m, id),
+            actual: self.actual(m, id),
+            carry: self.carry_in(id, m),
+            note: self.notes.get(&(m, id)).cloned().unwrap_or_default(),
+            bills: self.bills_in(id, m),
+        }
+    }
+
+    pub fn month(&self, m: Month) -> (Vec<Line>, Totals) {
+        let lines: Vec<Line> = self.visible(m, m).into_iter().map(|id| self.line(id, m)).collect();
+        let mut t = Totals::default();
+        lines.iter().for_each(|l| t.add(l));
+        (lines, t)
+    }
+
+    pub fn month_note(&self, m: Month) -> String {
+        self.notes.get(&(m, 0)).cloned().unwrap_or_default()
+    }
+
+    /// The best guess for month `m` seen from `today`: what happened for months that are over,
+    /// the bigger of plan and actual for the current one, the plan after that.
+    pub fn forecast(&self, id: i64, m: Month, today: Month) -> i64 {
+        let (plan, actual) = (self.plan(m, id), self.actual(m, id));
+        if m < today {
+            actual
+        } else if m == today {
+            if actual.abs() > plan.abs() { actual } else { plan }
+        } else {
+            plan
+        }
+    }
+
+    /// Totals for the year: (plan, actual to date, forecast), each summed in the `plan` fields.
+    /// A month that is over and had no plan at all counts what was spent as its plan, like the
+    /// Sheet's Total Budgeted; so the year's plan stays comparable before budgeting started.
+    pub fn year_totals(&self, year: i32, today: Month) -> (Totals, Totals, Totals) {
+        let (mut plan, mut actual, mut forecast) = (Totals::default(), Totals::default(), Totals::default());
+        let ids = self.visible(Month::new(year, 1), Month::new(year, 12));
+        for m in (1..=12).map(|i| Month::new(year, i)) {
+            let unplanned_past = m < today && !self.plans.keys().any(|(pm, _)| *pm == m);
+            for &id in &ids {
+                let l = self.line(id, m);
+                let p = if unplanned_past { l.actual } else { l.plan };
+                plan.add(&Line { plan: p, actual: p, ..l.clone() });
+                actual.add(&Line { plan: l.actual, ..l.clone() });
+                let f = self.forecast(id, m, today);
+                forecast.add(&Line { plan: f, actual: f, ..l });
+            }
+        }
+        (plan, actual, forecast)
+    }
+
+    /// A suggested plan for one category, or None when there is nothing to go on.
+    pub fn suggest(&self, id: i64, m: Month, fill: Fill, today: Month) -> Option<i64> {
+        let average = |n: i32| {
+            let end = m.min(today);
+            let sum: i64 = (1..=n).map(|i| self.actual(end.add(-i), id)).sum();
+            round_dollars(sum / i64::from(n))
+        };
+        let v = match fill {
+            Fill::LastMonth => self.plan(m.add(-1), id),
+            Fill::LastYear => match self.plan(m.add(-12), id) {
+                0 => self.actual(m.add(-12), id),
+                p => p,
+            },
+            Fill::Average3 => average(3),
+            Fill::Average12 => average(12),
+            Fill::Bills => {
+                if !self.bills.iter().any(|b| b.category_id == Some(id)) {
+                    return None;
+                }
+                self.bills_in(id, m)
+            }
+        };
+        (v != 0).then_some(v)
+    }
+
+    /// Plans for every visible category of `m` that has none yet.
+    pub fn fill_month(&self, m: Month, fill: Fill, today: Month) -> Vec<(Month, i64, i64)> {
+        self.visible(m, m)
+            .into_iter()
+            .filter(|&id| id != UNCATEGORISED && self.plan(m, id) == 0)
+            .filter_map(|id| Some((m, id, self.suggest(id, m, fill, today)?)))
+            .collect()
+    }
+
+    /// Plans for a whole year, only where none exist: bills for categories that have them, else
+    /// the same month's plan a year earlier, else the category's plan in the latest planned
+    /// month before the year. A category left out of that month stays out. Averages over the
+    /// last twelve months are used only when nothing was ever planned.
+    pub fn plan_year(&self, year: i32, today: Month) -> Vec<(Month, i64, i64)> {
+        let (first, last) = (Month::new(year, 1), Month::new(year, 12));
+        let reference = self.plans.keys().map(|(m, _)| *m).filter(|m| *m < first).max();
+        let mut out = Vec::new();
+        for id in self.visible(first.add(-12), last) {
+            if id == UNCATEGORISED || self.category(id).is_some_and(|c| c.archived) {
+                continue;
+            }
+            let latest = reference.map(|r| self.plan(r, id)).filter(|v| *v != 0);
+            for m in (1..=12).map(|i| Month::new(year, i)) {
+                if self.plan(m, id) != 0 {
+                    continue;
+                }
+                let v = self
+                    .suggest(id, m, Fill::Bills, today)
+                    .or_else(|| Some(self.plan(m.add(-12), id)).filter(|v| *v != 0))
+                    .or(latest)
+                    .or_else(|| if reference.is_none() { self.suggest(id, first, Fill::Average12, today) } else { None });
+                if let Some(v) = v.filter(|v| *v != 0) {
+                    out.push((m, id, v));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A bill as entered: account and category by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBill {
+    pub name: String,
+    pub account: String,
+    pub category: String,
+    pub amount_cents: i64,
+    pub every: Every,
+    pub interval: u32,
+    pub start: NaiveDate,
+    pub until: Option<NaiveDate>,
+    pub matcher: String,
+    /// The shared account a settle-up pays out; empty for a fixed bill.
+    pub settles: String,
+    pub window_days: Option<u32>,
+    /// The card whose statement it pays, and the day that statement closes.
+    pub card: String,
+    pub closing_day: Option<u32>,
+}
+
+fn date(s: &str) -> rusqlite::Result<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+}
+
+impl Db {
+    pub fn budget_categories(&self) -> Result<Vec<BudgetCategory>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, c.archived, c.budget_kind, c.rollover, COUNT(t.id), MAX(t.date)
+             FROM categories c LEFT JOIN transactions t ON t.category_id = c.id
+             GROUP BY c.id ORDER BY c.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let name: String = r.get(1)?;
+            let stored: String = r.get(3)?;
+            Ok(BudgetCategory {
+                id: r.get(0)?,
+                kind: kind_of(&name, &stored),
+                name,
+                archived: r.get(2)?,
+                rollover: r.get(4)?,
+                tx_count: r.get(5)?,
+                last_date: r.get(6)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    fn find_category(&self, name: &str) -> Result<i64> {
+        let name = name.trim();
+        self.conn
+            .query_row("SELECT id FROM categories WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()?
+            .or(self.conn.query_row("SELECT category_id FROM category_aliases WHERE name = ?1", params![name], |r| r.get(0)).optional()?)
+            .with_context(|| format!("category \"{name}\" not found"))
+    }
+
+    pub(crate) fn find_account(&self, name: &str) -> Result<i64> {
+        let name = name.trim();
+        self.conn
+            .query_row("SELECT id FROM accounts WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()?
+            .or(self.conn.query_row("SELECT account_id FROM account_aliases WHERE name = ?1", params![name], |r| r.get(0)).optional()?)
+            .with_context(|| format!("account \"{name}\" not found"))
+    }
+
+    pub fn set_budget_kind(&self, category: &str, kind: Kind) -> Result<()> {
+        let id = self.find_category(category)?;
+        let name: String = self.conn.query_row("SELECT name FROM categories WHERE id = ?1", params![id], |r| r.get(0))?;
+        ensure!(!is_non_budget(&name) || kind == Kind::Off, "\"{name}\" is never part of the budget");
+        self.conn.execute("UPDATE categories SET budget_kind = ?2 WHERE id = ?1", params![id, kind.as_str()])?;
+        Ok(())
+    }
+
+    pub fn set_rollover(&self, id: i64, on: bool) -> Result<()> {
+        let n = self.conn.execute("UPDATE categories SET rollover = ?2 WHERE id = ?1", params![id, on])?;
+        ensure!(n == 1, "category {id} not found");
+        Ok(())
+    }
+
+    /// Sets (or with 0 clears) the plan of one category for one month.
+    pub fn set_plan(&self, m: Month, category_id: i64, cents: i64) -> Result<()> {
+        ensure!(category_id != UNCATEGORISED, "pick a category to plan for");
+        if cents == 0 {
+            self.conn.execute("DELETE FROM budget_plans WHERE month = ?1 AND category_id = ?2", params![m.to_string(), category_id])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO budget_plans (month, category_id, cents) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (month, category_id) DO UPDATE SET cents = excluded.cents",
+                params![m.to_string(), category_id, cents],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes many plans in one transaction.
+    pub fn set_plans(&mut self, plans: &[(Month, i64, i64)]) -> Result<()> {
+        let t = self.conn.transaction()?;
+        for (m, id, cents) in plans {
+            t.execute(
+                "INSERT INTO budget_plans (month, category_id, cents) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (month, category_id) DO UPDATE SET cents = excluded.cents",
+                params![m.to_string(), id, cents],
+            )?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+
+    /// Sets (or with an empty text deletes) a note; category 0 is the whole month.
+    pub fn set_note(&self, m: Month, category_id: i64, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            self.conn.execute("DELETE FROM budget_notes WHERE month = ?1 AND category_id = ?2", params![m.to_string(), category_id])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO budget_notes (month, category_id, text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (month, category_id) DO UPDATE SET text = excluded.text",
+                params![m.to_string(), category_id, text],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn bills(&self) -> Result<Vec<Bill>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT b.id, b.name, COALESCE(a.name, ''), COALESCE(c.name, ''), b.category_id, b.amount_cents, b.every,
+                    b.interval, b.start, b.until, b.match, COALESCE(s.name, ''), b.settles_account_id, b.window_days,
+                    COALESCE(k.name, ''), b.pays_card_id, b.closing_day
+             FROM bills b LEFT JOIN accounts a ON a.id = b.account_id LEFT JOIN categories c ON c.id = b.category_id
+                  LEFT JOIN accounts s ON s.id = b.settles_account_id LEFT JOIN accounts k ON k.id = b.pays_card_id
+             ORDER BY b.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let every: String = r.get(6)?;
+            let until: Option<String> = r.get(9)?;
+            Ok(Bill {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                account: r.get(2)?,
+                category: r.get(3)?,
+                category_id: r.get(4)?,
+                amount_cents: r.get(5)?,
+                every: Every::parse(&every).unwrap_or(Every::Month),
+                interval: r.get(7)?,
+                start: date(&r.get::<_, String>(8)?)?,
+                until: until.as_deref().map(date).transpose()?,
+                matcher: r.get(10)?,
+                settles: r.get(11)?,
+                settles_id: r.get(12)?,
+                window_days: r.get(13)?,
+                card: r.get(14)?,
+                card_id: r.get(15)?,
+                closing_day: r.get(16)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// Adds a bill (`id` None) or replaces one; returns its id.
+    pub fn save_bill(&self, id: Option<i64>, b: &NewBill) -> Result<i64> {
+        let name = b.name.trim();
+        ensure!(!name.is_empty(), "a bill needs a name");
+        ensure!(b.interval >= 1, "the interval must be at least 1");
+        if let Some(u) = b.until {
+            ensure!(u >= b.start, "it cannot end before it starts");
+        }
+        let account = if b.account.trim().is_empty() { None } else { Some(self.find_account(&b.account)?) };
+        let category = if b.category.trim().is_empty() { None } else { Some(self.find_category(&b.category)?) };
+        let settles = if b.settles.trim().is_empty() { None } else { Some(self.find_account(&b.settles)?) };
+        let card = if b.card.trim().is_empty() { None } else { Some(self.find_account(&b.card)?) };
+        ensure!(card.is_none() || settles.is_none(), "a bill either settles a shared account or pays a card, not both");
+        ensure!(card.is_none() || b.closing_day.is_some_and(|d| (1..=31).contains(&d)), "a card payment needs the day its statement closes (1-31)");
+        ensure!(settles.is_none() || settles != account, "a settle-up goes into another account than the one it settles");
+        let until = b.until.map(|u| u.format("%Y-%m-%d").to_string());
+        let start = b.start.format("%Y-%m-%d").to_string();
+        let new_id = match id {
+            None => {
+                self.conn.execute("INSERT INTO bills (name, amount_cents, every, start) VALUES ('', 0, 'month', ?1)", params![start])?;
+                self.conn.last_insert_rowid()
+            }
+            Some(id) => id,
+        };
+        let n = self.conn.execute(
+            "UPDATE bills SET name = ?1, account_id = ?2, category_id = ?3, amount_cents = ?4, every = ?5, interval = ?6,
+                 start = ?7, until = ?8, match = ?9, settles_account_id = ?11, window_days = ?12, pays_card_id = ?13, closing_day = ?14
+             WHERE id = ?10",
+            params![
+                name, account, category, b.amount_cents, b.every.as_str(), b.interval, start, until, b.matcher.trim(), new_id, settles,
+                b.window_days, card, b.closing_day
+            ],
+        )?;
+        if n == 0 {
+            bail!("bill {new_id} not found");
+        }
+        Ok(new_id)
+    }
+
+    pub fn delete_bill(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM bills WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn budget_data(&self) -> Result<BudgetData> {
+        let categories = self.budget_categories()?;
+        let off: HashSet<i64> = categories.iter().filter(|c| c.kind == Kind::Off).map(|c| c.id).collect();
+        let month = |s: String| Month::parse(&s).ok_or_else(|| anyhow::anyhow!("bad month {s:?}"));
+
+        let mut plans = HashMap::new();
+        let mut stmt = self.conn.prepare("SELECT month, category_id, cents FROM budget_plans")?;
+        for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (m, id, cents) = r?;
+            plans.insert((month(m)?, id), cents);
+        }
+        let mut notes = HashMap::new();
+        let mut stmt = self.conn.prepare("SELECT month, category_id, text FROM budget_notes")?;
+        for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
+            let (m, id, text) = r?;
+            notes.insert((month(m)?, id), text);
+        }
+        let mut actuals = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT substr(date, 1, 7), COALESCE(category_id, 0), SUM(amount_cents) FROM transactions GROUP BY 1, 2",
+        )?;
+        for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (m, id, cents) = r?;
+            if !off.contains(&id) && cents != 0 {
+                actuals.insert((month(m)?, id), cents);
+            }
+        }
+        Ok(BudgetData { categories, plans, actuals, notes, bills: self.bills()?, ordering: self.ordering()? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::NewTx;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn bill(every: Every, interval: u32, start: &str) -> Bill {
+        Bill {
+            id: 1,
+            name: "B".into(),
+            account: String::new(),
+            category: String::new(),
+            category_id: None,
+            amount_cents: -10_000,
+            every,
+            interval,
+            start: d(start),
+            until: None,
+            matcher: String::new(),
+            settles: String::new(),
+            settles_id: None,
+            window_days: None,
+            card: String::new(),
+            card_id: None,
+            closing_day: None,
+        }
+    }
+
+    #[test]
+    fn months_step_across_years() {
+        let m = Month::new(2026, 11);
+        assert_eq!(m.add(2), Month::new(2027, 1));
+        assert_eq!(m.add(-11), Month::new(2025, 12));
+        assert_eq!(Month::new(2026, 2).last_day(), d("2026-02-28"));
+        assert_eq!(Month::parse("2026-11"), Some(m));
+        assert_eq!((m.to_string(), m.label()), ("2026-11".to_string(), "November 2026".to_string()));
+    }
+
+    #[test]
+    fn occurrences_follow_the_schedule() {
+        let eom = bill(Every::Month, 1, "2026-01-31");
+        assert_eq!(eom.occurrences(d("2026-02-01"), d("2026-04-30")), [d("2026-02-28"), d("2026-03-31"), d("2026-04-30")]);
+        assert_eq!(eom.describe(), "Monthly on the last day");
+        let biweekly = bill(Every::Week, 2, "2026-10-30");
+        assert_eq!(biweekly.occurrences(d("2026-11-01"), d("2026-11-30")), [d("2026-11-13"), d("2026-11-27")]);
+        assert_eq!(biweekly.describe(), "Every 2 weeks (Fridays)");
+        let quarterly = bill(Every::Month, 3, "2026-01-15");
+        assert_eq!(quarterly.occurrences(d("2026-03-01"), d("2026-12-31")), [d("2026-04-15"), d("2026-07-15"), d("2026-10-15")]);
+        let yearly = Bill { until: Some(d("2027-12-31")), ..bill(Every::Year, 1, "2024-03-15") };
+        assert_eq!(yearly.occurrences(d("2026-01-01"), d("2030-01-01")), [d("2026-03-15"), d("2027-03-15")]);
+        assert!(bill(Every::Month, 1, "2026-12-01").occurrences(d("2026-11-01"), d("2026-11-30")).is_empty(), "nothing before it starts");
+        assert_eq!(bill(Every::Month, 1, "2026-11-01").describe(), "Monthly on the 1st");
+    }
+
+    fn tx(id: &str, date: &str, payee: &str, cents: i64) -> Tx {
+        Tx {
+            id: id.into(),
+            source: "s".into(),
+            account: "Chequing".into(),
+            date: date.into(),
+            payee: payee.into(),
+            category_id: Some(7),
+            category: "Bills:Electricity".into(),
+            memo: String::new(),
+            amount_cents: cents,
+        }
+    }
+
+    #[test]
+    fn bills_match_the_closest_payment_once() {
+        let hydro = Bill { matcher: "hydro".into(), account: "chequing".into(), ..bill(Every::Month, 1, "2026-09-30") };
+        let txs = [tx("a", "2026-10-02", "CITY HYDRO", -4_820), tx("b", "2026-09-29", "Hydro", -5_130), tx("c", "2026-10-31", "Shell", -4_000)];
+        let due = match_bills(&[hydro], &txs, d("2026-09-01"), d("2026-11-30"), d("2026-11-18"));
+        let statuses: Vec<_> = due.iter().map(|x| (x.date, x.status.clone())).collect();
+        assert_eq!(statuses[0], (d("2026-09-30"), Status::Paid { tx_id: "b".into(), date: d("2026-09-29"), amount_cents: -5_130 }));
+        assert_eq!(statuses[1], (d("2026-10-30"), Status::Late), "a is too far from 30 Oct and Shell is not Hydro");
+        assert_eq!(statuses[2], (d("2026-11-30"), Status::Upcoming));
+
+        // Without match text: same category and an amount within 15%.
+        let hydro = Bill { category_id: Some(7), amount_cents: -5_000, ..bill(Every::Month, 1, "2026-10-01") };
+        let due = match_bills(&[hydro], &txs, d("2026-10-01"), d("2026-10-31"), d("2026-11-18"));
+        assert!(matches!(&due[0].status, Status::Paid { tx_id, .. } if tx_id == "a"));
+    }
+
+    fn data() -> BudgetData {
+        let cat = |id: i64, name: &str, kind: Kind, rollover: bool| BudgetCategory {
+            id, name: name.into(), archived: false, kind, rollover, tx_count: 5, last_date: Some("2026-11-10".into()),
+        };
+        let m = |i: u32| Month::new(2026, i);
+        let mut data = BudgetData {
+            categories: vec![
+                cat(1, "Income", Kind::Income, false),
+                cat(2, "Food:Groceries", Kind::Variable, false),
+                cat(3, "Purchases:Gifts", Kind::Variable, true),
+                cat(4, "Housing:Mortgage", Kind::Fixed, false),
+                BudgetCategory { last_date: Some("2023-01-01".into()), ..cat(5, "Unavoidable:Mortgage", Kind::Expense, false) },
+                cat(6, "Transfer", Kind::Off, false),
+            ],
+            ..Default::default()
+        };
+        for (month, id, plan, actual) in [
+            (9, 2, -75_000, -80_000),
+            (10, 2, -75_000, -62_480),
+            (11, 2, -75_000, -40_120),
+            (9, 3, -5_000, 0),
+            (10, 3, -5_000, -15_600),
+            (11, 3, -5_000, -1_000),
+            (11, 1, 800_000, 400_000),
+            (11, 4, -185_000, -185_000),
+        ] {
+            data.plans.insert((m(month), id), plan);
+            data.actuals.insert((m(month), id), actual);
+        }
+        data.actuals.insert((m(11), UNCATEGORISED), -2_500);
+        data.notes.insert((m(10), 3), "Farewell gift".into());
+        data
+    }
+
+    #[test]
+    fn month_lines_and_totals() {
+        let data = data();
+        let (lines, t) = data.month(Month::new(2026, 11));
+        let names: Vec<&str> = lines.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Income", "Food:Groceries", "Housing:Mortgage", "Purchases:Gifts", "Uncategorised"], "old and Off categories hidden");
+        let groceries = &lines[1];
+        assert_eq!(groceries.balance(), 34_880);
+        // Gifts roll over: Sep +50 left, Oct 106.00 over -> carry -56.00 into Nov.
+        let gifts = &lines[3];
+        assert_eq!(gifts.carry, 5_000 - 10_600);
+        assert_eq!(gifts.balance(), -1_000 + 5_000 - 5_600);
+        assert_eq!((t.income_plan, t.income_actual), (800_000, 400_000));
+        assert_eq!(t.expense_plan, -75_000 - 185_000 - 5_000);
+        assert_eq!(t.unplanned, -2_500);
+        assert_eq!((t.fixed_actual, t.variable_plan), (-185_000, -80_000));
+    }
+
+    #[test]
+    fn forecast_uses_actuals_then_plans() {
+        let data = data();
+        let today = Month::new(2026, 11);
+        assert_eq!(data.forecast(2, Month::new(2026, 10), today), -62_480, "past month: actual");
+        assert_eq!(data.forecast(2, today, today), -75_000, "current month under plan: plan");
+        assert_eq!(data.forecast(1, today, today), 800_000, "income still to come");
+        let (plan, actual, forecast) = data.year_totals(2026, today);
+        assert_eq!(plan.expense_plan, -75_000 * 3 - 5_000 * 3 - 185_000);
+        assert_eq!(actual.expense_plan, -80_000 - 62_480 - 40_120 - 15_600 - 1_000 - 185_000 - 2_500);
+        assert_eq!(forecast.expense_plan, -80_000 - 62_480 - 75_000 - 15_600 - 5_000 - 185_000 - 2_500);
+    }
+
+    #[test]
+    fn suggestions_and_planning_a_year() {
+        let mut data = data();
+        let today = Month::new(2026, 11);
+        let dec = Month::new(2026, 12);
+        assert_eq!(data.suggest(2, dec, Fill::LastMonth, today), Some(-75_000));
+        assert_eq!(data.suggest(2, dec, Fill::Average3, today), Some(-47_500), "Aug-Oct average (Aug empty), whole dollars");
+        assert_eq!(data.suggest(2, dec, Fill::Bills, today), None, "no bills for groceries");
+        data.bills.push(Bill { category_id: Some(4), amount_cents: -185_000, ..bill(Every::Month, 1, "2026-01-01") });
+        assert_eq!(data.suggest(4, dec, Fill::Bills, today), Some(-185_000));
+
+        let filled = data.fill_month(dec, Fill::LastMonth, today);
+        assert!(filled.contains(&(dec, 2, -75_000)) && filled.contains(&(dec, 1, 800_000)));
+
+        let plan = data.plan_year(2027, today);
+        let jan = Month::new(2027, 1);
+        assert!(plan.contains(&(jan, 4, -185_000)), "mortgage from its bill");
+        assert!(plan.contains(&(jan, 2, -75_000)), "groceries from their latest plan");
+        assert_eq!(plan.iter().filter(|(_, id, _)| *id == 2).count(), 12);
+        assert!(plan.iter().all(|(_, id, _)| *id != 5 && *id != 6), "unused and Off categories are not planned");
+
+        // Spending without a plan in the latest planned month is not turned into a plan.
+        data.actuals.insert((Month::new(2026, 10), 7), -50_000);
+        data.categories.push(BudgetCategory { id: 7, ..data.categories[1].clone() });
+        assert!(data.plan_year(2027, today).iter().all(|(_, id, _)| *id != 7));
+        data.plans.clear();
+        assert!(data.plan_year(2027, today).iter().any(|(_, id, _)| *id == 7), "with no plans at all, averages are used");
+    }
+
+    #[test]
+    fn plans_notes_and_bills_are_stored() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = |id: &str, date: &str, category: &str, cents: i64| NewTx {
+            id: id.into(), source: "s".into(), account: "Chequing".into(), date: date.into(), payee: "P".into(),
+            category: category.into(), memo: String::new(), amount_cents: cents, external_id: String::new(),
+        };
+        db.replace_source("s", &[
+            t("1", "2026-11-02", "Food:Groceries", -4_000),
+            t("2", "2026-11-03", "Food:Groceries", -1_000),
+            t("3", "2026-11-04", "Transfer", -9_000),
+            t("4", "2026-11-05", "Income", 100_000),
+            t("5", "2026-11-06", "Investment Interest", 5_000),
+        ]).unwrap();
+        db.set_budget_kind("Investment Interest", Kind::Off).unwrap();
+        db.set_budget_kind("food:groceries", Kind::Variable).unwrap();
+        assert!(db.set_budget_kind("Transfer", Kind::Fixed).is_err());
+        let groceries = db.budget_categories().unwrap().into_iter().find(|c| c.name == "Food:Groceries").unwrap();
+        let nov = Month::new(2026, 11);
+        db.set_plan(nov, groceries.id, -60_000).unwrap();
+        db.set_plan(nov, groceries.id, -45_000).unwrap();
+        db.set_note(nov, groceries.id, "  Costco run ").unwrap();
+        db.set_note(nov, 0, "Brazil trip").unwrap();
+        db.set_rollover(groceries.id, true).unwrap();
+        let id = db
+            .save_bill(None, &NewBill {
+                name: "Groceries box".into(), account: "chequing".into(), category: "Food:Groceries".into(), amount_cents: -5_000,
+                every: Every::Week, interval: 1, start: d("2026-11-02"), until: None, matcher: String::new(),
+                settles: String::new(), window_days: None, card: String::new(), closing_day: None,
+            })
+            .unwrap();
+        assert!(db.save_bill(None, &NewBill { account: "Nowhere".into(), ..db_bill() }).is_err());
+
+        let data = db.budget_data().unwrap();
+        let (lines, t) = data.month(nov);
+        let g = lines.iter().find(|l| l.category_id == groceries.id).unwrap();
+        assert_eq!((g.plan, g.actual, g.note.as_str(), g.kind, g.rollover), (-45_000, -5_000, "Costco run", Kind::Variable, true));
+        assert_eq!(g.bills, -5_000 * 5, "five Mondays from 2 Nov");
+        assert_eq!(data.month_note(nov), "Brazil trip");
+        assert_eq!((t.income_actual, t.expense_actual), (100_000, -5_000), "Transfer and Off categories left out");
+        assert_eq!(data.bills[0].id, id);
+        db.set_note(nov, 0, "").unwrap();
+        db.set_plan(nov, groceries.id, 0).unwrap();
+        db.delete_bill(id).unwrap();
+        let data = db.budget_data().unwrap();
+        assert!(data.plans.is_empty() && data.month_note(nov).is_empty() && data.bills.is_empty());
+    }
+
+    fn db_bill() -> NewBill {
+        NewBill {
+            name: "X".into(), account: String::new(), category: String::new(), amount_cents: -1, every: Every::Month,
+            interval: 1, start: d("2026-01-01"), until: None, matcher: String::new(), settles: String::new(), window_days: None,
+            card: String::new(), closing_day: None,
+        }
+    }
+
+    #[test]
+    fn merging_categories_moves_plans_notes_and_bills() {
+        let mut db = Db::open_in_memory().unwrap();
+        let a = db.add_category("Insurance:Life").unwrap();
+        let b = db.add_category("Bills:Life Insurance").unwrap();
+        let nov = Month::new(2026, 11);
+        db.set_plan(nov, a, -7_650).unwrap();
+        db.set_plan(nov, b, -1_000).unwrap();
+        db.set_plan(nov.add(1), a, -7_650).unwrap();
+        db.set_note(nov, a, "raised").unwrap();
+        db.save_bill(None, &NewBill { category: "Insurance:Life".into(), ..db_bill() }).unwrap();
+        db.rename_category(a, "Bills:Life Insurance", true).unwrap();
+        let data = db.budget_data().unwrap();
+        assert_eq!((data.plan(nov, b), data.plan(nov.add(1), b)), (-8_650, -7_650));
+        assert_eq!(data.notes.get(&(nov, b)).map(String::as_str), Some("raised"));
+        assert_eq!(data.bills[0].category_id, Some(b));
+    }
+}

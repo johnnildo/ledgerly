@@ -1,0 +1,546 @@
+import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Banner, Card, Divider, HeaderCell } from "widgets.slint";
+import { Stat, StatTile, Segment } from "budget-page.slint";
+
+// One month on the chart. x and net-y run 0..1 across and down the plot.
+export struct NwPoint {
+    label: string,
+    x: float,
+    net-y: float,
+    net: string,
+    liquid: string,
+    investments: string,
+    resp: string,
+    change: string,
+    change-tone: int,
+}
+
+export struct Tick {
+    pos: float,
+    label: string,
+}
+
+export struct NwMonthRow {
+    index: int,
+    month: string,
+    liquid: string,
+    investments: string,
+    resp: string,
+    net: string,
+    change: string,
+    // 0 none, 1 up, 2 down.
+    change-tone: int,
+}
+
+// kind 0: an account; 1: a group heading with its totals.
+export struct NwAccountRow {
+    kind: int,
+    name: string,
+    note: string,
+    // Index into ReportsUi.group-names.
+    group: int,
+    // In the total: the account's checkbox, or for a heading whether its group is switched on.
+    counted: bool,
+    balance: string,
+    negative: bool,
+    flow: string,
+    flow-tone: int,
+}
+
+export global ReportsUi {
+    // 0 = Net worth; more reports to come.
+    in-out property <int> report;
+    // 0 = 12 months, 1 = 3 years, 2 = 5 years, 3 = all.
+    in-out property <int> range: 1;
+    // Liquid, Investments, RESP: which groups are in the total.
+    in property <[bool]> groups-on: [true, true, false];
+    // "Liquid + Investments".
+    in property <string> total-label;
+    in property <string> subtitle;
+    in property <[Stat]> stats;
+    in property <[NwPoint]> points;
+    in property <[Tick]> y-ticks;
+    in property <[Tick]> x-ticks;
+    // SVG path data in the plot's own size in pixels (see plot-resized): a path keeps its
+    // aspect ratio, so a fixed box would squeeze the chart.
+    in property <string> net-line: "M0 0";
+    in property <string> net-area: "M0 0";
+    in property <string> liquid-line: "M0 0";
+    in property <string> investments-line: "M0 0";
+    in property <string> resp-line: "M0 0";
+    // Where zero is on the plot (0..1), or -1 when it is off the chart.
+    in property <float> zero: -1;
+    in property <int> selected: -1;
+    in property <[NwMonthRow]> months;
+    in property <string> accounts-title;
+    in property <[NwAccountRow]> accounts;
+    in property <[string]> group-names;
+    in property <string> message;
+    callback range-changed(int);
+    callback group-toggled(int);
+    callback month-picked(int);
+    callback group-changed(string, int);
+    callback account-counted(string, bool);
+    callback plot-resized(float, float);
+}
+
+component LegendDot inherits HorizontalLayout {
+    in property <color> color;
+    in property <string> text;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: 10px; height: 10px; border-radius: 5px; background: root.color; }
+    }
+    Text { text: root.text; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
+}
+
+// A group in the legend that switches it in or out of the total.
+component GroupChip inherits Rectangle {
+    in property <color> dot;
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 28px;
+    width: chip.preferred-width + 20px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.on ? root.dot.with-alpha(0.6) : Theme.border;
+    background: root.on ? root.dot.with-alpha(0.14) : (touch.has-hover ? Theme.hover : transparent);
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    chip := HorizontalLayout {
+        x: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.on ? root.dot : transparent;
+                border-width: 1.5px;
+                border-color: root.dot;
+            }
+        }
+        Text { text: root.text; font-size: Theme.font-sm; color: root.on ? Theme.text : Theme.text-faint; vertical-alignment: center; }
+    }
+}
+
+component TipLine inherits HorizontalLayout {
+    in property <color> color;
+    in property <string> label;
+    in property <string> value;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.color; }
+    }
+    Text { horizontal-stretch: 1; text: root.label; font-size: Theme.font-sm; color: Theme.text-muted; }
+    Text { text: root.value; font-size: Theme.font-sm; font-weight: 600; color: Theme.text; horizontal-alignment: right; }
+}
+
+component Series inherits Path {
+    in property <length> plot-width;
+    in property <length> plot-height;
+    viewbox-width: self.plot-width / 1px;
+    viewbox-height: self.plot-height / 1px;
+    fill: transparent;
+    stroke-width: 1.5px;
+}
+
+component NetWorthChart inherits Rectangle {
+    in property <color> liquid-color;
+    in property <color> investments-color;
+    in property <color> resp-color;
+    property <length> pad-left: 76px;
+    property <length> pad-right: 12px;
+    property <length> pad-top: 12px;
+    property <length> pad-bottom: 28px;
+    out property <length> pw: self.width - self.pad-left - self.pad-right;
+    out property <length> ph: self.height - self.pad-top - self.pad-bottom;
+    property <int> n: ReportsUi.points.length;
+    property <int> hover: touch.has-hover && self.n > 0 ? clamp(round(touch.mouse-x / self.pw * (self.n - 1)), 0, self.n - 1) : -1;
+
+    init => { ReportsUi.plot-resized(self.pw / 1px, self.ph / 1px); }
+    changed pw => { ReportsUi.plot-resized(self.pw / 1px, self.ph / 1px); }
+    changed ph => { ReportsUi.plot-resized(self.pw / 1px, self.ph / 1px); }
+
+    for t in ReportsUi.y-ticks: Rectangle {
+        x: root.pad-left;
+        y: root.pad-top + t.pos * root.ph;
+        width: root.pw;
+        height: 1px;
+        background: Theme.border;
+    }
+    for t in ReportsUi.y-ticks: Text {
+        x: 0;
+        y: root.pad-top + t.pos * root.ph - 8px;
+        width: root.pad-left - 12px;
+        height: 16px;
+        text: t.label;
+        font-size: Theme.font-xs;
+        color: Theme.text-faint;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if ReportsUi.zero >= 0: Rectangle {
+        x: root.pad-left;
+        y: root.pad-top + ReportsUi.zero * root.ph;
+        width: root.pw;
+        height: 1px;
+        background: Theme.text-faint;
+    }
+    for t in ReportsUi.x-ticks: Text {
+        x: root.pad-left + t.pos * root.pw - 40px;
+        y: root.pad-top + root.ph + 8px;
+        width: 80px;
+        text: t.label;
+        font-size: Theme.font-xs;
+        color: Theme.text-faint;
+        horizontal-alignment: center;
+    }
+
+    Series {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        plot-width: root.pw;
+        plot-height: root.ph;
+        commands: ReportsUi.net-area;
+        fill: Theme.accent.with-alpha(0.12);
+        stroke: transparent;
+    }
+    Series {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        plot-width: root.pw;
+        plot-height: root.ph;
+        commands: ReportsUi.liquid-line;
+        stroke: root.liquid-color;
+    }
+    Series {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        plot-width: root.pw;
+        plot-height: root.ph;
+        commands: ReportsUi.investments-line;
+        stroke: root.investments-color;
+    }
+    Series {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        plot-width: root.pw;
+        plot-height: root.ph;
+        commands: ReportsUi.resp-line;
+        stroke: root.resp-color;
+    }
+    Series {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        plot-width: root.pw;
+        plot-height: root.ph;
+        commands: ReportsUi.net-line;
+        stroke: Theme.accent;
+        stroke-width: 2.5px;
+    }
+
+    if ReportsUi.selected >= 0 && ReportsUi.selected < root.n: Rectangle {
+        x: root.pad-left + ReportsUi.points[ReportsUi.selected].x * root.pw - 1px;
+        y: root.pad-top;
+        width: 2px;
+        height: root.ph;
+        background: Theme.accent.with-alpha(0.35);
+    }
+
+    touch := TouchArea {
+        x: root.pad-left;
+        y: root.pad-top;
+        width: root.pw;
+        height: root.ph;
+        mouse-cursor: pointer;
+        clicked => {
+            if root.hover >= 0 {
+                ReportsUi.month-picked(root.hover);
+            }
+        }
+    }
+
+    if root.hover >= 0: Rectangle {
+        x: root.pad-left + ReportsUi.points[root.hover].x * root.pw;
+        y: root.pad-top;
+        width: 1px;
+        height: root.ph;
+        background: Theme.text-faint;
+    }
+    if root.hover >= 0: Rectangle {
+        x: root.pad-left + ReportsUi.points[root.hover].x * root.pw - 5px;
+        y: root.pad-top + ReportsUi.points[root.hover].net-y * root.ph - 5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.accent;
+        border-width: 2px;
+        border-color: Theme.surface;
+    }
+    if root.hover >= 0: Rectangle {
+        property <length> px: root.pad-left + ReportsUi.points[root.hover].x * root.pw;
+        width: 230px;
+        height: tip.preferred-height;
+        x: self.px + 16px + self.width > root.width ? self.px - 16px - self.width : self.px + 16px;
+        y: root.pad-top + 8px;
+        background: Theme.surface;
+        border-radius: Theme.radius-sm;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000035;
+        tip := VerticalLayout {
+            padding: 12px;
+            spacing: 5px;
+            Text { text: ReportsUi.points[root.hover].label; font-size: Theme.font-sm; font-weight: 700; color: Theme.text; }
+            TipLine { color: Theme.accent; label: ReportsUi.total-label; value: ReportsUi.points[root.hover].net; }
+            TipLine { color: root.liquid-color; label: "Liquid"; value: ReportsUi.points[root.hover].liquid; }
+            TipLine { color: root.investments-color; label: "Investments"; value: ReportsUi.points[root.hover].investments; }
+            TipLine { color: root.resp-color; label: "RESP"; value: ReportsUi.points[root.hover].resp; }
+            Text {
+                text: ReportsUi.points[root.hover].change;
+                font-size: Theme.font-xs;
+                color: ReportsUi.points[root.hover].change-tone == 1 ? Theme.positive : (ReportsUi.points[root.hover].change-tone == 2 ? Theme.negative : Theme.text-faint);
+            }
+        }
+    }
+}
+
+export component ReportsPage inherits VerticalLayout {
+    property <color> liquid-color: #5aa9e6;
+    property <color> investments-color: Theme.positive;
+    property <color> resp-color: Theme.warning;
+    padding: Theme.page-padding;
+    spacing: 16px;
+
+    // The lines are drawn in the plot's pixels; a page shown for the first time has not
+    // reported its size through `changed` yet.
+    changed visible => {
+        if self.visible {
+            ReportsUi.plot-resized(chart.pw / 1px, chart.ph / 1px);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text { text: "Reports"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+            Text { text: ReportsUi.subtitle; font-size: Theme.font-md; color: Theme.text-muted; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 34px;
+                width: reports.preferred-width + 6px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                reports := HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { text: "Net worth"; active: ReportsUi.report == 0; clicked => { ReportsUi.report = 0; } }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 34px;
+                width: ranges.preferred-width + 6px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                ranges := HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { text: "12 months"; active: ReportsUi.range == 0; clicked => { ReportsUi.range = 0; ReportsUi.range-changed(0); } }
+                    Segment { text: "3 years"; active: ReportsUi.range == 1; clicked => { ReportsUi.range = 1; ReportsUi.range-changed(1); } }
+                    Segment { text: "5 years"; active: ReportsUi.range == 2; clicked => { ReportsUi.range = 2; ReportsUi.range-changed(2); } }
+                    Segment { text: "All"; active: ReportsUi.range == 3; clicked => { ReportsUi.range = 3; ReportsUi.range-changed(3); } }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 14px;
+        for s in ReportsUi.stats: StatTile { stat: s; }
+    }
+
+    if ReportsUi.message != "": Banner { text: ReportsUi.message; warning: true; }
+
+    HorizontalLayout {
+        height: 340px;
+        spacing: 14px;
+
+        // ---- Chart ----
+        Card {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    GroupChip { dot: root.liquid-color; text: "Liquid"; on: ReportsUi.groups-on[0]; clicked => { ReportsUi.group-toggled(0); } }
+                    GroupChip { dot: root.investments-color; text: "Investments"; on: ReportsUi.groups-on[1]; clicked => { ReportsUi.group-toggled(1); } }
+                    GroupChip { dot: root.resp-color; text: "RESP"; on: ReportsUi.groups-on[2]; clicked => { ReportsUi.group-toggled(2); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    LegendDot { color: Theme.accent; text: "Total: " + ReportsUi.total-label; }
+                }
+                chart := NetWorthChart {
+                    vertical-stretch: 1;
+                    liquid-color: root.liquid-color;
+                    investments-color: root.investments-color;
+                    resp-color: root.resp-color;
+                }
+            }
+        }
+
+        // ---- The accounts behind the selected month ----
+        Card {
+            width: 400px;
+            VerticalLayout {
+                Rectangle {
+                    height: 38px;
+                    background: Theme.surface-alt;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        HeaderCell { horizontal-stretch: 1; text: ReportsUi.accounts-title; }
+                        HeaderCell { width: 104px; text: "BALANCE"; align: right; }
+                    }
+                }
+                Divider { }
+                ListView {
+                    vertical-stretch: 1;
+                    for a in ReportsUi.accounts: Rectangle {
+                        height: a.kind == 1 ? 38px : 44px;
+                        background: a.kind == 1 ? Theme.surface-alt : transparent;
+                        HorizontalLayout {
+                            padding-left: a.kind == 1 ? 16px : 8px;
+                            padding-right: 16px;
+                            spacing: 8px;
+                            if a.kind == 0: CheckBox {
+                                checked: a.counted;
+                                toggled => { ReportsUi.account-counted(a.name, self.checked); }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 80px;
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: a.name; font-size: Theme.font-md; font-weight: a.kind == 1 ? 700 : 500; color: a.counted ? Theme.text : Theme.text-faint; overflow: elide; }
+                                if a.note != "": Text { text: a.note; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                            }
+                            if a.kind == 0: VerticalLayout {
+                                alignment: center;
+                                ComboBox {
+                                    width: 118px;
+                                    model: ReportsUi.group-names;
+                                    current-index: a.group;
+                                    selected => { ReportsUi.group-changed(a.name, self.current-index); }
+                                }
+                            }
+                            VerticalLayout {
+                                width: 104px;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: a.balance;
+                                    font-size: Theme.font-md;
+                                    font-weight: a.kind == 1 ? 700 : 600;
+                                    color: !a.counted ? Theme.text-faint : (a.negative ? Theme.negative : Theme.text);
+                                    horizontal-alignment: right;
+                                }
+                                if a.flow != "": Text {
+                                    text: a.flow;
+                                    font-size: Theme.font-xs;
+                                    color: a.flow-tone == 1 ? Theme.positive : (a.flow-tone == 2 ? Theme.negative : Theme.text-faint);
+                                    horizontal-alignment: right;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Month by month ----
+    Card {
+        vertical-stretch: 1;
+        VerticalLayout {
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+                    HeaderCell { horizontal-stretch: 1; text: "MONTH END"; }
+                    HeaderCell { width: 120px; text: "LIQUID"; align: right; }
+                    HeaderCell { width: 120px; text: "INVESTMENTS"; align: right; }
+                    HeaderCell { width: 120px; text: "RESP"; align: right; }
+                    HeaderCell { width: 130px; text: "TOTAL"; align: right; }
+                    HeaderCell { width: 120px; text: "IN THE MONTH"; align: right; }
+                }
+            }
+            Divider { }
+            ListView {
+                vertical-stretch: 1;
+                for m in ReportsUi.months: Rectangle {
+                    height: 36px;
+                    background: m.index == ReportsUi.selected ? Theme.accent-soft : (row-touch.has-hover ? Theme.hover : transparent);
+                    row-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ReportsUi.month-picked(m.index); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 12px;
+                        Text { horizontal-stretch: 1; text: m.month; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                        Text { width: 120px; text: m.liquid; font-size: Theme.font-md; color: Theme.text-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 120px; text: m.investments; font-size: Theme.font-md; color: Theme.text-muted; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 120px; text: m.resp; font-size: Theme.font-md; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 130px; text: m.net; font-size: Theme.font-md; font-weight: 650; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+                        Text {
+                            width: 120px;
+                            text: m.change;
+                            font-size: Theme.font-sm;
+                            color: m.change-tone == 1 ? Theme.positive : (m.change-tone == 2 ? Theme.negative : Theme.text-faint);
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                        opacity: 0.5;
+                    }
+                }
+            }
+        }
+    }
+}

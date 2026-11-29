@@ -1,0 +1,36 @@
+[package]
+name = "ledgerly-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ledgerly-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+image.workspace = true
+ledgerly-core.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+slint = { workspace = true, features = ["unstable-winit-030"] }
+# Attachments, without helper programs: the clipboard (Wayland, X11, Windows) and PDF previews.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+hayro = { version = "0.9", features = ["embed-fonts"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Opening attachments through the desktop portal.
+zbus = "5"
+# Files dropped on the window under Wayland, which winit does not report (see dropped.rs).
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build.workspace = true
+embed-resource = "3"

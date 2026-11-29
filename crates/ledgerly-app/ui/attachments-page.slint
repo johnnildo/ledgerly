@@ -1,0 +1,171 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Card, Divider, HeaderCell, Icon, InputField, PrimaryButton } from "widgets.slint";
+import { FileTile, Preview, PreviewPane } from "attachments-panel.slint";
+
+// One attachment with the transaction it belongs to.
+export struct AllAttRow {
+    id: int,
+    name: string,
+    detail: string,
+    kind: string,
+    has-thumb: bool,
+    thumb: image,
+    // The transaction: "17 May 2023", "Chequing · Transfer", "−$1,250.00".
+    tx-date: string,
+    tx-payee: string,
+    tx-detail: string,
+    tx-amount: string,
+    positive: bool,
+    // False when the transaction is gone (e.g. its source was re-imported without it).
+    has-tx: bool,
+}
+
+// Every attachment, newest transaction first by default, with a preview of the one selected.
+export component AttachmentsPage inherits VerticalLayout {
+    in property <[AllAttRow]> rows;
+    in property <string> summary;
+    in property <bool> sort-ascending;
+    in property <Preview> preview;
+    callback filter-changed(string);
+    callback toggle-sort();
+    callback select(int);
+    callback open-file(int);
+    callback go-to-transaction(int);
+
+    padding: Theme.page-padding;
+    spacing: 20px;
+
+    VerticalLayout {
+        spacing: 4px;
+        Text { text: "Attachments"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+        Text { text: root.summary; font-size: Theme.font-md; color: Theme.text-muted; }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 16px;
+        Card {
+            horizontal-stretch: 3;
+            VerticalLayout {
+                HorizontalLayout {
+                    padding: 14px;
+                    InputField {
+                        horizontal-stretch: 1;
+                        icon: Icons.search;
+                        placeholder: "Search file name, payee or account";
+                        edited(text) => { root.filter-changed(text); }
+                    }
+                }
+                Divider { }
+                Rectangle {
+                    height: 38px;
+                    background: Theme.surface-alt;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 16px;
+                        HeaderCell { horizontal-stretch: 1; text: "FILE"; }
+                        HeaderCell {
+                            width: 230px;
+                            text: "TRANSACTION";
+                            column: 0;
+                            sort-column: 0;
+                            sort-ascending: root.sort-ascending;
+                            clicked => { root.toggle-sort(); }
+                        }
+                        HeaderCell { width: 110px; text: "AMOUNT"; align: right; }
+                    }
+                }
+                Divider { }
+                if root.rows.length == 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    Text { text: "No attachments match."; color: Theme.text-muted; horizontal-alignment: center; }
+                }
+                if root.rows.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for a in root.rows: Rectangle {
+                        height: 62px;
+                        background: a.id == root.preview.id ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+                        touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select(a.id); }
+                            double-clicked => { root.open-file(a.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            spacing: 16px;
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FileTile { kind: a.kind; has-thumb: a.has-thumb; thumb: a.thumb; size: 42px; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: a.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                                    Text { text: a.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                }
+                            }
+                            VerticalLayout {
+                                width: 230px;
+                                alignment: center;
+                                spacing: 3px;
+                                Text { text: a.has-tx ? a.tx-date + " · " + a.tx-payee : "Transaction not found"; font-size: Theme.font-sm; font-weight: 550; color: a.has-tx ? Theme.text : Theme.warning; overflow: elide; }
+                                Text { text: a.tx-detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                            }
+                            Text {
+                                width: 110px;
+                                text: a.tx-amount;
+                                font-size: Theme.font-md;
+                                font-weight: 600;
+                                color: a.positive ? Theme.positive : Theme.text;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.border;
+                            opacity: 0.6;
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 2;
+            spacing: 12px;
+            if root.preview.id >= 0: PreviewPane {
+                vertical-stretch: 1;
+                preview: root.preview;
+                open => { root.open-file(root.preview.id); }
+            }
+            if root.preview.id >= 0: HorizontalLayout {
+                alignment: end;
+                PrimaryButton {
+                    text: "Go to transaction";
+                    icon: Icons.register;
+                    clicked => { root.go-to-transaction(root.preview.id); }
+                }
+            }
+            if root.preview.id < 0: Card {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon { data: Icons.paperclip; width: 28px; height: 28px; color: Theme.text-faint; }
+                    }
+                    Text { text: "Select an attachment to preview it."; color: Theme.text-muted; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}
