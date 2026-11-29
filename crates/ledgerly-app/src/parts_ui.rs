@@ -114,19 +114,19 @@ pub fn start(app: &AppWindow, st: &mut AppState, index: usize) {
         }
     }
     if st.register.link_of(&tx.id).is_some() {
-        app.set_shown("A linked transfer cannot be split; give it another category first.".into());
+        crate::notice::show(&app, "A linked transfer cannot be split; give it another category first.".into());
         return;
     }
     if tx.amount_cents == 0 {
-        app.set_shown("A $0.00 transaction has nothing to split.".into());
+        crate::notice::show(&app, "A $0.00 transaction has nothing to split.".into());
         return;
     }
     let existing = match st.db.split_parts(&tx.id) {
         Ok(p) => p,
-        Err(e) => return app.set_shown(format!("Could not read the split: {e:#}").into()),
+        Err(e) => return crate::notice::show(&app, format!("Could not read the split: {e:#}").into()),
     };
     if existing.is_empty() && tx.category.eq_ignore_ascii_case(SPLIT) {
-        app.set_shown("This split came from an older import; its parts are separate rows already.".into());
+        crate::notice::show(&app, "This split came from an older import; its parts are separate rows already.".into());
         return;
     }
     let total = tx.amount_cents.abs();
@@ -226,7 +226,7 @@ pub fn save(app: &AppWindow, st: &mut AppState) {
             st.parts.tx_id = None;
             after_import(app, st);
             reselect(app, st, &id);
-            app.set_shown(format!("Split into {n} parts.").into());
+            crate::notice::show(&app, format!("Split into {n} parts.").into());
         }
         Err(e) => app.set_parts_message(format!("{e:#}").into()),
     }
@@ -240,7 +240,7 @@ pub fn unsplit(app: &AppWindow, st: &mut AppState) {
             st.parts.tx_id = None;
             after_import(app, st);
             reselect(app, st, &id);
-            app.set_shown("No longer split; it has no category now.".into());
+            crate::notice::show(&app, "No longer split; it has no category now.".into());
         }
         Err(e) => app.set_parts_message(format!("{e:#}").into()),
     }

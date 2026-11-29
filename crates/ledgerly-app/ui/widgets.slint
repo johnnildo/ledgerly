@@ -298,6 +298,72 @@ export component GhostButton inherits Rectangle {
     }
 }
 
+// A button that opens a menu: icon, label and a chevron.
+export component MenuButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> open;
+    callback clicked;
+
+    height: 36px;
+    width: row.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: root.open ? Theme.accent : Theme.border;
+    background: touch.pressed || root.open ? Theme.surface-alt : (touch.has-hover ? Theme.hover : transparent);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Icon { data: root.icon; color: Theme.text; width: 15px; height: 15px; }
+        }
+        Text { text: root.text; font-size: Theme.font-sm; font-weight: 550; color: Theme.text; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            Icon { data: Icons.chevron-down; width: 14px; height: 14px; }
+        }
+    }
+}
+
+// A menu entry with an icon and an optional note under its label.
+export component MenuItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> note;
+    callback clicked;
+
+    height: root.note == "" ? 32px : 48px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { data: root.icon; color: Theme.accent; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.text; font-size: Theme.font-md; color: Theme.text; }
+            if root.note != "": Text { text: root.note; font-size: Theme.font-xs; color: Theme.text-muted; }
+        }
+    }
+}
+
 // A transaction's category as a pill: "Bills › Life Insurance", parent muted. An empty name
 // reads "Uncategorised"; `active` adds a chevron to show that clicking changes it.
 export component CategoryChip inherits Rectangle {

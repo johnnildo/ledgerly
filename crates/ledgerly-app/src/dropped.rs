@@ -28,7 +28,7 @@ pub fn route(app: &AppWindow, paths: Vec<PathBuf>) {
         app.global::<ImportUi>().invoke_files_opened(list(&import));
     }
     if !other.is_empty() {
-        app.set_shown(
+        crate::notice::show(app, 
             format!(
                 "{} not imported: drop bank files (OFX, QFX) or Splitwise exports (CSV) here, or open a transaction's attachments to attach files.",
                 if other.len() == 1 { "1 file was".to_string() } else { format!("{} files were", other.len()) }
