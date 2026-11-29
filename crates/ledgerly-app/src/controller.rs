@@ -172,7 +172,7 @@ fn reload_all(st: &mut AppState) -> anyhow::Result<Duration> {
 pub fn after_import(app: &AppWindow, st: &mut AppState) {
     match reload_all(st) {
         Ok(took) => push_register(app, st, took),
-        Err(e) => app.set_shown(format!("Could not reload: {e:#}").into()),
+        Err(e) => crate::notice::show(&app, format!("Could not reload: {e:#}").into()),
     }
     push_categories(app, st);
     push_accounts(app, st);
@@ -285,7 +285,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    app.set_shown(format!("Could not link the transfer: {e:#}").into());
+                    crate::notice::show(&app, format!("Could not link the transfer: {e:#}").into());
                     return;
                 }
             }
@@ -300,7 +300,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             };
             after_import(&app, st);
             reselect(&app, st, &tx.id);
-            app.set_shown(message.into());
+            crate::notice::show(&app, message.into());
             return;
         }
         // No category: cleared, and a transfer link undone with it.
@@ -312,7 +312,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             .and_then(|_| st.db.clear_transaction_category(&tx.id));
             after_import(&app, st);
             reselect(&app, st, &tx.id);
-            app.set_shown(match result {
+            crate::notice::show(&app, match result {
                 Ok(()) => "No category now.".to_string(),
                 Err(e) => format!("Could not clear the category: {e:#}"),
             }
@@ -324,7 +324,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             let result = st.categories_id(&category).and_then(|id| st.db.set_transaction_category(&tx.id, id));
             after_import(&app, st);
             reselect(&app, st, &tx.id);
-            app.set_shown(match result {
+            crate::notice::show(&app, match result {
                 Ok(()) => format!("No longer split: all of it is under {category} now."),
                 Err(e) => format!("Could not change the category: {e:#}"),
             }
@@ -341,9 +341,9 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             after_import(&app, st);
             reselect(&app, st, &tx.id);
             match result {
-                Ok(true) => app.set_shown("Not a transfer any more; the other side Ledgerly had added is gone.".into()),
-                Ok(false) => app.set_shown("Not a transfer any more; the other side stays, unlinked.".into()),
-                Err(e) => app.set_shown(format!("Could not change the category: {e:#}").into()),
+                Ok(true) => crate::notice::show(&app, "Not a transfer any more; the other side Ledgerly had added is gone.".into()),
+                Ok(false) => crate::notice::show(&app, "Not a transfer any more; the other side stays, unlinked.".into()),
+                Err(e) => crate::notice::show(&app, format!("Could not change the category: {e:#}").into()),
             }
             return;
         }
@@ -357,7 +357,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
                 push_categories(&app, st);
                 app.set_uncategorised_count(st.register.uncategorised() as i32);
             }
-            Err(e) => app.set_shown(format!("Could not change the category: {e:#}").into()),
+            Err(e) => crate::notice::show(&app, format!("Could not change the category: {e:#}").into()),
         }
     });
 
@@ -2105,7 +2105,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
             match result {
                 Ok(message) => {
                     after_import(&app, st);
-                    app.set_shown(message.into());
+                    crate::notice::show(&app, message.into());
                     next_import(&app, st);
                 }
                 Err(e) => app.global::<ImportUi>().set_message(format!("Could not import: {e:#}").into()),
@@ -2117,7 +2117,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
                 Ok(n) => {
                     after_import(&app, st);
                     let name = csv.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    app.set_shown(format!("Imported {n} into {} from {name}.", csv.account).into());
+                    crate::notice::show(&app, format!("Imported {n} into {} from {name}.", csv.account).into());
                     next_import(&app, st);
                 }
                 Err(e) => {
@@ -2152,7 +2152,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
                 push_accounts(&app, st);
                 push_upcoming(&app, st);
                 let matched = if cur.adopted > 0 { format!(" ({} matched rows typed by hand)", cur.adopted) } else { String::new() };
-                app.set_shown(format!("Imported {n} into {} from {}{matched}.", cur.account, cur.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()).into());
+                crate::notice::show(&app, format!("Imported {n} into {} from {}{matched}.", cur.account, cur.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()).into());
                 next_import(&app, st);
             }
             Err(e) => {
@@ -2370,7 +2370,7 @@ fn wire_delete(app: &AppWindow, state: &Shared) {
                 app.set_del_open(false);
                 app.set_selected(-1);
                 after_import(&app, st);
-                app.set_shown(format!("Deleted {what}.").into());
+                crate::notice::show(&app, format!("Deleted {what}.").into());
             }
             Err(e) => app.set_del_message(format!("Not deleted: {e:#}").into()),
         }
@@ -2419,7 +2419,7 @@ fn wire_transfers(app: &AppWindow, state: &Shared) {
         let Some(tx) = st.register.tx_at(row.max(0) as usize).cloned() else { return };
         let Some((other, account)) = st.register.link_of(&tx.id).cloned() else { return };
         show_transaction(&app, st, &other);
-        app.set_shown(format!("The other side of the transfer, in {account}.").into());
+        crate::notice::show(&app, format!("The other side of the transfer, in {account}.").into());
     });
 }
 
@@ -2462,12 +2462,12 @@ fn wire_edit(app: &AppWindow, state: &Shared) {
         let mut st = s.borrow_mut();
         let open: Vec<ledgerly_core::Account> = match st.db.accounts() {
             Ok(a) => a.into_iter().filter(|a| !a.archived).collect(),
-            Err(e) => return app.set_shown(format!("Could not list the accounts: {e:#}").into()),
+            Err(e) => return crate::notice::show(&app, format!("Could not list the accounts: {e:#}").into()),
         };
         let latest = open.iter().enumerate().max_by(|a, b| a.1.last_date.cmp(&b.1.last_date)).map_or(0, |(i, _)| i);
         let accounts: Vec<String> = open.into_iter().map(|a| a.name).collect();
         if accounts.is_empty() {
-            app.set_shown("Add an account first: import a bank file.".into());
+            crate::notice::show(&app, "Add an account first: import a bank file.".into());
             return;
         }
         // The selected row's account, or the one account picked in the sidebar, or the account
@@ -2511,7 +2511,7 @@ fn wire_edit(app: &AppWindow, state: &Shared) {
                     app.set_edit_open(false);
                     after_import(&app, st);
                     show_transaction(&app, st, &id);
-                    app.set_shown(format!("Added to {account}. Pick its category in the register.").into());
+                    crate::notice::show(&app, format!("Added to {account}. Pick its category in the register.").into());
                 }
                 Err(e) => app.set_edit_message(format!("{e:#}").into()),
             }
@@ -2525,7 +2525,7 @@ fn wire_edit(app: &AppWindow, state: &Shared) {
                 after_import(&app, st);
                 reselect(&app, st, &id);
                 let also = if mirrored { " The other side of the transfer followed." } else { "" };
-                app.set_shown(format!("Saved.{also}").into());
+                crate::notice::show(&app, format!("Saved.{also}").into());
             }
             Err(e) => app.set_edit_message(format!("{e:#}").into()),
         }
@@ -2582,7 +2582,7 @@ fn wire_link(app: &AppWindow, state: &Shared) {
         app.set_link_open(false);
         after_import(&app, st);
         reselect(&app, st, &tx_id);
-        app.set_shown(match result {
+        crate::notice::show(&app, match result {
             Ok(()) => format!("Linked with the other side in {account}."),
             Err(e) => format!("Could not link the transfer: {e:#}"),
         }
@@ -2599,7 +2599,7 @@ fn wire_link(app: &AppWindow, state: &Shared) {
         app.set_link_open(false);
         after_import(&app, st);
         reselect(&app, st, &tx_id);
-        app.set_shown(match result {
+        crate::notice::show(&app, match result {
             Ok(_) => format!("Added the other side in {account}."),
             Err(e) => format!("Could not add the other side: {e:#}"),
         }

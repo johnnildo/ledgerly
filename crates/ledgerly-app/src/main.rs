@@ -15,6 +15,7 @@ mod controller;
 mod demo;
 mod dropped;
 mod headless;
+mod notice;
 mod parts_ui;
 mod picker;
 mod register;

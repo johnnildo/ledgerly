@@ -123,6 +123,14 @@ pub fn run(dir: &Path) -> Result<()> {
 
     app.invoke_filter_changed("city hydro".into());
     println!("03 filter 'city hydro': render {} | {} shown, in {} out {} net {} | {}", ms(shot("03-filter.png")?), app.get_shown(), app.get_stat_in(), app.get_stat_out(), app.get_stat_net(), app.get_perf());
+    app.set_import_open(true);
+    println!("03b import menu: render {}", ms(shot("03b-import-menu.png")?));
+    app.set_import_open(false);
+    crate::notice::show(&app, "Added to Splitwise (Home): Casey owes $12.50.".into());
+    println!("03c toast: render {}", ms(shot("03c-toast.png")?));
+    crate::notice::show(&app, "1 file was not imported: drop bank files (OFX, QFX) or Splitwise exports (CSV) here, or open a transaction's attachments to attach files. This line is long on purpose to check that the toast wraps instead of running off the window.".into());
+    println!("03d long toast: render {}", ms(shot("03d-toast-long.png")?));
+    app.set_notice("".into());
     app.invoke_sort_by(5);
     println!("04 sort by amount: render {} | {}", ms(shot("04-sort-amount.png")?), app.get_perf());
 
@@ -195,7 +203,7 @@ pub fn run(dir: &Path) -> Result<()> {
     imp.invoke_confirm();
     ensure!(state.borrow().register.transactions().count() == before_rows + 2, "the import did not add 2 rows");
     ensure!(imp.get_open() && imp.get_step() == 2, "the broken file should come next");
-    println!("   imported: {} | next: {}", app.get_shown(), imp.get_message());
+    println!("   imported: {} | next: {}", app.get_notice(), imp.get_message());
     imp.invoke_skip();
     ensure!(!imp.get_open(), "the dialog should close after the last file");
     crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone()]);
@@ -237,7 +245,7 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(after == now + 1_234 && !imp.get_open(), "the export did not add the new line: {}", imp.get_message());
     app.global::<ImportUi>().invoke_files_opened(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(csv.to_string_lossy().as_ref())])));
     ensure!(imp.get_step() == 1 && imp.get_lines().row_count() == 0, "the group's account is remembered and nothing is new the second time: {}", imp.get_summary());
-    println!("   {} | again: {}", app.get_shown(), imp.get_summary());
+    println!("   {} | again: {}", app.get_notice(), imp.get_summary());
     imp.invoke_skip();
     std::fs::remove_dir_all(&csv_dir)?;
 
@@ -315,7 +323,7 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_edit_save();
     let back = state.borrow().register.by_id().get(original.id.as_str()).map(|t| (t.memo.clone(), t.amount_cents));
     ensure!(back == Some((original.memo.clone(), original.amount_cents)), "putting the row back failed: {back:?}");
-    println!("   saved and put back: {}", app.get_shown());
+    println!("   saved and put back: {}", app.get_notice());
 
     // New transaction typed by hand, then split by category: 10.27, and the rest.
     app.invoke_filter_changed("".into());
@@ -335,7 +343,7 @@ pub fn run(dir: &Path) -> Result<()> {
     let row = usize::try_from(app.get_selected()).context("the new row is not selected")?;
     let new_id = state.borrow().register.tx_at(row).context("row")?.id.clone();
     ensure!(new_id.starts_with("manual:") && balance(&state)? == before - 3_126, "the new row is not in {account}");
-    println!("   {}", app.get_shown());
+    println!("   {}", app.get_notice());
     let cats: Vec<String> = state.borrow().register.active_names().into_iter().filter(|n| !ledgerly_core::is_built_in(n)).take(2).collect();
     ensure!(cats.len() == 2, "two categories needed");
     app.invoke_parts_start(row as i32);
@@ -355,7 +363,7 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(!app.get_parts_open(), "not split: {}", app.get_parts_message());
     let parts: Vec<i64> = state.borrow().db.split_parts(&new_id)?.iter().map(|p| p.amount_cents).collect();
     ensure!(parts == [-1_027, -2_099] && balance(&state)? == before - 3_126, "split parts {parts:?}, balance unchanged");
-    println!("   {}", app.get_shown());
+    println!("   {}", app.get_notice());
     // A part opens the whole split; taking it apart leaves the row uncategorised.
     let part = state.borrow().register.visible_index_of(&format!("split:{new_id}:1")).context("part not listed")?;
     app.invoke_parts_start(part as i32);
@@ -378,7 +386,7 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_delete_confirmed();
     ensure!(!app.get_del_open() && state.borrow().register.model_len() == before - 1, "delete did not remove the row: {}", app.get_del_message());
     ensure!(state.borrow().register.visible_index_of(&victim_id).is_none(), "the deleted row is still listed");
-    println!("   {}", app.get_shown());
+    println!("   {}", app.get_notice());
 
     // Transfers: the pairing on opening linked the history; link a row by hand, jump to its other
     // side, and undo it with another category.
@@ -421,19 +429,19 @@ pub fn run(dir: &Path) -> Result<()> {
     }
     let (other, account) = state.borrow().register.link_of(&tx.id).cloned().context("picking Transfer with an account did not link the row")?;
     ensure!(account == target, "linked with {account}, not {target}");
-    println!("   {} | {}", tx.payee, app.get_shown());
+    println!("   {} | {}", tx.payee, app.get_notice());
     let at = state.borrow().register.visible_index_of(&tx.id).context("the row went missing")?;
     app.invoke_transfer_jump(at as i32);
     let selected = state.borrow().register.tx_at(app.get_selected().max(0) as usize).map(|t| t.id.clone());
     ensure!(selected.as_deref() == Some(other.as_str()), "the jump did not select the other side");
-    println!("   jump: {} | render {}", app.get_shown(), ms(shot("06i-transfer-jump.png")?));
+    println!("   jump: {} | render {}", app.get_notice(), ms(shot("06i-transfer-jump.png")?));
     let at = state.borrow().register.visible_index_of(&tx.id).context("the row went missing")?;
     app.invoke_category_picked(at as i32, tx.category.clone().into());
     ensure!(state.borrow().register.link_of(&tx.id).is_none(), "another category should undo the link");
     if other.starts_with("transfer:") {
         ensure!(state.borrow().register.visible_index_of(&other).is_none() && state.borrow().register.by_id().get(other.as_str()).is_none(), "the created side should go");
     }
-    println!("   undone: {}", app.get_shown());
+    println!("   undone: {}", app.get_notice());
 
     // Splitwise, through a stand-in: set up a group, split a row, import what Splitwise has.
     let fake = Rc::new(FakeSplitwise::default());
@@ -469,7 +477,7 @@ pub fn run(dir: &Path) -> Result<()> {
     }
     app.invoke_split_start(row as i32);
     let split = app.global::<SplitUi>();
-    ensure!(split.get_open(), "the split dialog did not open: {}", app.get_shown());
+    ensure!(split.get_open(), "the split dialog did not open: {}", app.get_notice());
     ensure!(split.get_date() == chrono::Local::now().date_naive().to_string().as_str(), "the split date must start as today");
     split.set_date("18/11".into());
     split.invoke_create();
@@ -489,7 +497,7 @@ pub fn run(dir: &Path) -> Result<()> {
     let tester = || state.borrow().db.accounts().unwrap_or_default().into_iter().find(|a| a.name == "Tester").map(|a| a.balance_cents);
     ensure!(tester() == Some(half), "Tester holds {:?}, expected {half}", tester());
     ensure!(fake.made.borrow()[0]["date"].as_str().is_some_and(|d| d.starts_with(&chrono::Local::now().date_naive().to_string())), "the expense must be dated today");
-    println!("   {}", app.get_shown());
+    println!("   {}", app.get_notice());
     fake.add("Groceries", 4_000);
     app.invoke_splitwise_import();
     let imp = app.global::<ImportUi>();
@@ -500,7 +508,7 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_splitwise_import();
     ensure!(imp.get_lines().row_count() == 0, "a second import found more");
     imp.invoke_skip();
-    println!("   {}; again: nothing new", app.get_shown());
+    println!("   {}; again: nothing new", app.get_notice());
 
     // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
     let inbox = work.join("inbox");

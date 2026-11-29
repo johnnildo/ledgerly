@@ -316,7 +316,7 @@ pub fn save(app: &AppWindow, st: &mut AppState) {
 pub fn start_import(app: &AppWindow, st: &mut AppState) -> bool {
     let groups = linked(st);
     if groups.is_empty() {
-        app.set_shown("Choose the Splitwise groups to import in Settings.".into());
+        crate::notice::show(&app, "Choose the Splitwise groups to import in Settings.".into());
         return false;
     }
     st.splitwise.queue = groups.into();
@@ -427,16 +427,16 @@ pub fn confirm(st: &mut AppState) -> Option<Result<String>> {
 pub fn split_start(app: &AppWindow, st: &mut AppState, index: usize) {
     let Some(tx) = st.register.tx_at(index).cloned() else { return };
     if st.register.is_split(&tx.id) {
-        app.set_shown("This transaction is split: share one of its parts with Splitwise instead.".into());
+        crate::notice::show(&app, "This transaction is split: share one of its parts with Splitwise instead.".into());
         return;
     }
     let groups = linked(st);
     if groups.is_empty() {
-        app.set_shown("Choose the Splitwise groups to import in Settings first.".into());
+        crate::notice::show(&app, "Choose the Splitwise groups to import in Settings first.".into());
         return;
     }
     if groups.iter().any(|g| g.account == tx.account) {
-        app.set_shown(format!("That row is in {}, which Splitwise fills; split the bank or card transaction instead.", tx.account).into());
+        crate::notice::show(&app, format!("That row is in {}, which Splitwise fills; split the bank or card transaction instead.", tx.account).into());
         return;
     }
     let ui = app.global::<SplitUi>();
@@ -461,7 +461,7 @@ pub fn split_create(app: &AppWindow, st: &mut AppState) {
             ui.set_open(false);
             st.splitwise.split_tx = None;
             after_import(app, st);
-            app.set_shown(message.into());
+            crate::notice::show(&app, message.into());
         }
         Err(e) => ui.set_message(format!("{e:#}").into()),
     }
