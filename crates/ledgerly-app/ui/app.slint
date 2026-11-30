@@ -1581,9 +1581,9 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.splitwise-ready: MenuItem {
-                    icon: Icons.sync;
-                    text: "Sync Splitwise";
-                    note: "New expenses from your groups";
+                    icon: Icons.import;
+                    text: "Import from Splitwise";
+                    note: "New, changed and deleted expenses";
                     clicked => {
                         root.import-open = false;
                         root.splitwise-import();
