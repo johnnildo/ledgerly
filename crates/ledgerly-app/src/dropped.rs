@@ -38,6 +38,8 @@ pub fn route(app: &AppWindow, paths: Vec<PathBuf>) {
     }
 }
 
+// Only Wayland drops arrive as a uri-list.
+#[cfg(any(target_os = "linux", test))]
 /// The paths in a text/uri-list: local file:// URIs, percent-decoded; comments and other
 /// schemes left out.
 pub fn uri_list_paths(text: &str) -> Vec<PathBuf> {
@@ -51,6 +53,7 @@ pub fn uri_list_paths(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn percent_decode(s: &str) -> String {
     let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let bytes = s.as_bytes();

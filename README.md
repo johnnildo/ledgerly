@@ -35,7 +35,7 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
 ## Build and run
 
 Ledgerly is written in Rust with [Slint](https://slint.dev) for the interface. It runs on Linux
-(Wayland or X11) and Windows.
+(Wayland or X11) and Windows; macOS builds too, and is less tried.
 
 ```sh
 cargo build --release
@@ -65,6 +65,10 @@ adds a Start menu shortcut and opens `.ofx`, `.qfx` and `.qbo` files in Ledgerly
 certificate and key (and optionally `LEDGERLY_SIGN_TIMESTAMP` to a timestamp server); signing uses
 `osslsigncode`.
 
+On a Mac, `packaging/macos/build-app.sh` builds `Ledgerly.app` and a `.dmg` holding it (it needs
+`rsvg-convert`, from `brew install librsvg`, for the icon). The Splitwise key goes to the login
+Keychain.
+
 On Arch Linux, `packaging/arch/PKGBUILD` builds a package from the checkout:
 
 ```sh
@@ -73,6 +77,21 @@ cd packaging/arch && makepkg -si
 
 Data lives in `~/.local/share/ledgerly` (the database and attachments), settings in
 `~/.config/ledgerly` and previews in `~/.cache/ledgerly`.
+
+## Installing a release
+
+Each [release](https://github.com/johnnildo/ledgerly/releases) has a Linux archive, a Windows
+installer and a macOS disk image, built by GitHub Actions from the tagged commit. They are not
+code-signed yet, so the first launch needs one extra step:
+
+- **macOS**: open the `.dmg` and drag Ledgerly to Applications. The first time it is opened,
+  macOS refuses; open System Settings > Privacy & Security and click **Open Anyway** next to
+  Ledgerly. Each new download asks once again.
+- **Windows**: SmartScreen may say it protected your PC; click **More info**, then **Run anyway**.
+- **Linux**: unpack the archive and run `ledgerly-app`.
+
+To check that a file was built by this repository's workflow:
+`gh attestation verify <file> --repo johnnildo/ledgerly`.
 
 ## Development
 

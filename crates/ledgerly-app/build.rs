@@ -8,9 +8,13 @@ fn main() {
             format!("VERSION_MAJOR={}", part(0)),
             format!("VERSION_MINOR={}", part(1)),
             format!("VERSION_PATCH={}", part(2)),
-            // windres hands -D to its preprocessor through a shell: the quotes must be escaped
-            // to survive and make it a string.
-            format!("VERSION_STRING=\\\"{version}\\\""),
+            // windres (GNU) hands -D to its preprocessor through a shell, so the quotes must be
+            // escaped to survive; Microsoft's rc takes them as they are.
+            if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+                format!("VERSION_STRING=\"{version}\"")
+            } else {
+                format!("VERSION_STRING=\\\"{version}\\\"")
+            },
         ];
         embed_resource::compile("assets/windows/ledgerly.rc", &macros).manifest_optional().expect("compiling the Windows resources");
     }
