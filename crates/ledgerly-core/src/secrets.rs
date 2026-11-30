@@ -4,6 +4,7 @@
 //!   reached over D-Bus from here, with no `secret-tool` process. The item other tools store with
 //!   those attributes is the one Ledgerly reads and replaces.
 //! - Windows: the Credential Manager, as a generic credential named after the service and account.
+//! - macOS: the login Keychain, as a password item named the same way.
 
 use anyhow::Result;
 
@@ -46,7 +47,7 @@ mod store {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod store {
     use anyhow::{Result, anyhow};
 
@@ -71,7 +72,7 @@ mod store {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod store {
     use anyhow::{Result, bail};
 

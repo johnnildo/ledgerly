@@ -1,0 +1,128 @@
+name: Build
+
+# Every push and pull request: tests and the headless check on Linux, Windows and macOS, with the
+# check's screenshots kept as an artifact. A tag such as v0.3.0 also builds the downloads (Linux
+# archive, Windows installer, macOS disk image) and publishes them as a GitHub Release, with a
+# build-provenance attestation. Nothing is code-signed yet; the README says how to open them.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev
+      - run: cargo test --workspace
+      - name: Headless check
+        shell: bash
+        run: cargo run -p ledgerly-app -- --screenshots shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ runner.os }}
+          path: shots
+          if-no-files-found: ignore
+
+  linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev
+      - run: cargo build --release
+      - name: Archive
+        run: |
+          d="ledgerly-${GITHUB_REF_NAME#v}-linux-x86_64"
+          mkdir "$d"
+          cp target/release/ledgerly-app target/release/ledgerly "$d/"
+          cp crates/ledgerly-app/assets/ledgerly.desktop crates/ledgerly-app/assets/ledgerly.svg \
+             crates/ledgerly-app/assets/ledgerly-bank-file.svg crates/ledgerly-app/assets/ledgerly-bank-files.xml \
+             LICENSE THIRD-PARTY-NOTICES.md "$d/"
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: ledgerly-*.tar.gz
+
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The installer's version counts the commits.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 wixl
+      - run: sh packaging/windows/build-msi.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: packaging/windows/ledgerly-*.msi
+
+  macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install librsvg
+      - run: sh packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: packaging/macos/Ledgerly-*.dmg
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Ledgerly ${GITHUB_REF_NAME#v}" \
+            --notes "The downloads are not code-signed yet: see \"Installing a release\" in the README for opening them on macOS and Windows. Check that a file was built here with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
