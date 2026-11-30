@@ -184,6 +184,8 @@ const MIGRATIONS: &[&str] = &[
     // 16: the parts of a split point at the transaction they split (see `splits`).
     "ALTER TABLE transactions ADD COLUMN split_of TEXT;
      CREATE INDEX transactions_split ON transactions(split_of);",
+    // 17: the date, payee, memo or amount was changed by hand after the row came in.
+    "ALTER TABLE transactions ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
@@ -217,6 +219,8 @@ pub struct Tx {
     pub category: String,
     pub memo: String,
     pub amount_cents: i64,
+    /// Date, payee, memo or amount changed by hand (`update_transaction`); a category is not.
+    pub edited: bool,
 }
 
 /// Moves money between the user's own accounts. Built in: always present, never archived,
@@ -568,7 +572,7 @@ impl Db {
                     // expense was entered, so the typed date stays.
                     let date = if tx.source == "ofx" { tx.date.as_str() } else { a.date.as_str() };
                     t.execute(
-                        "UPDATE transactions SET external_id = ?2, source = ?3, date = ?4,
+                        "UPDATE transactions SET external_id = ?2, source = ?3, date = ?4, edited = 0,
                            memo = CASE WHEN memo = '' THEN ?5 ELSE memo END WHERE id = ?1",
                         params![a.id, tx.external_id, tx.source, date, tx.memo],
                     )?;
@@ -590,7 +594,7 @@ impl Db {
     /// All transactions, newest first.
     pub fn all_transactions(&self) -> Result<Vec<Tx>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.id, t.source, a.name, t.date, t.payee, t.category_id, COALESCE(c.name, ''), t.memo, t.amount_cents
+            "SELECT t.id, t.source, a.name, t.date, t.payee, t.category_id, COALESCE(c.name, ''), t.memo, t.amount_cents, t.edited
              FROM transactions t JOIN accounts a ON a.id = t.account_id
              LEFT JOIN categories c ON c.id = t.category_id
              ORDER BY t.date DESC, t.rowid",
@@ -606,6 +610,7 @@ impl Db {
                 category: r.get(6)?,
                 memo: r.get(7)?,
                 amount_cents: r.get(8)?,
+                edited: r.get(9)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)

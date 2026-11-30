@@ -93,6 +93,7 @@ impl Entry {
             attachments: counts.get(&tx.id).copied().unwrap_or(0) as i32,
             transfer_to: links.get(&tx.id).map(|(_, a)| a.as_str()).unwrap_or("").into(),
             split: parts > 0,
+            origin: if tx.source == ledgerly_core::transfers::MANUAL { 1 } else if tx.edited { 2 } else { 0 },
         };
         let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account).to_lowercase();
         Self { tx, row, haystack }
@@ -359,7 +360,7 @@ mod tests {
     fn recent_accounts_get_distinct_colours() {
         let tx = |a: &str| Tx {
             id: a.into(), source: "s".into(), account: a.into(), date: "2026-01-01".into(), payee: String::new(),
-            category_id: None, category: String::new(), memo: String::new(), amount_cents: 0,
+            category_id: None, category: String::new(), memo: String::new(), amount_cents: 0, edited: false,
         };
         let mut txs: Vec<Tx> = ["Sam", "Chequing", "Maple Chequing", "Casey", "Chequing"].map(tx).into();
         let mut old = tx("Maple Chequing (YNAB)");

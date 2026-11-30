@@ -344,6 +344,10 @@ pub fn run(dir: &Path) -> Result<()> {
     let new_id = state.borrow().register.tx_at(row).context("row")?.id.clone();
     ensure!(new_id.starts_with("manual:") && balance(&state)? == before - 3_126, "the new row is not in {account}");
     println!("   {}", app.get_notice());
+    let origin = app.get_rows().row_data(row).context("row")?.origin;
+    ensure!(origin == 1, "a typed row shows the hand icon, got origin {origin}");
+    app.set_notice("".into());
+    println!("   origin icon on the typed row | render {}", ms(shot("06m2-typed-row.png")?));
     let cats: Vec<String> = state.borrow().register.active_names().into_iter().filter(|n| !ledgerly_core::is_built_in(n)).take(2).collect();
     ensure!(cats.len() == 2, "two categories needed");
     app.invoke_parts_start(row as i32);

@@ -33,6 +33,8 @@ export struct TxRow {
     transfer-to: string,
     // Split into parts: clicking the category opens the split.
     split: bool,
+    // 1: added in Ledgerly, not seen at the bank yet; 2: changed by hand after it came in.
+    origin: int,
 }
 
 // One line of the Split dialog; the amount has no sign.
@@ -702,6 +704,12 @@ export component AppWindow inherits Window {
                             height: 100%;
                             content-y <=> root.list-viewport-y;
                             for row[i] in root.rows: Rectangle {
+                                // The selected row says what its origin icon means.
+                                property <string> origin-note: i != root.selected ? ""
+                                    : row.origin == 1 ? "Not seen at the bank yet"
+                                    : row.origin == 2 ? "Edited after import" : "";
+                                property <string> second-line: self.origin-note == "" ? row.memo
+                                    : row.memo == "" ? self.origin-note : self.origin-note + " · " + row.memo;
                                 height: Theme.row-height;
                                 background: i == root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
 
@@ -738,15 +746,29 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 2px;
-                                        Text {
-                                            text: row.payee;
-                                            font-size: Theme.font-md;
-                                            font-weight: 550;
-                                            color: Theme.text;
-                                            overflow: elide;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: row.payee;
+                                                font-size: Theme.font-md;
+                                                font-weight: 550;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                                horizontal-stretch: 0;
+                                            }
+                                            if row.origin != 0: VerticalLayout {
+                                                alignment: center;
+                                                Icon {
+                                                    data: row.origin == 1 ? Icons.hand : Icons.pencil;
+                                                    color: Theme.text-faint;
+                                                    width: 13px;
+                                                    height: 13px;
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
                                         }
-                                        if row.memo != "": Text {
-                                            text: row.memo;
+                                        if second-line != "": Text {
+                                            text: second-line;
                                             font-size: Theme.font-xs;
                                             color: Theme.text-faint;
                                             overflow: elide;

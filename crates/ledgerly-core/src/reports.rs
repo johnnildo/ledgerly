@@ -193,6 +193,7 @@ mod tests {
             category: category.into(),
             memo: String::new(),
             amount_cents: cents,
+            edited: false,
         }
     }
 
