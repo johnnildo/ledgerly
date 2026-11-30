@@ -1422,6 +1422,8 @@ mod tests {
         db.copy_to(&path).unwrap();
         let copy = Db::open(&path).unwrap();
         assert_eq!(copy.all_transactions().unwrap().len(), 5);
+        // Windows cannot delete a file that is still open.
+        drop(copy);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
