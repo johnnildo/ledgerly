@@ -704,12 +704,13 @@ export component AppWindow inherits Window {
                             height: 100%;
                             content-y <=> root.list-viewport-y;
                             for row[i] in root.rows: Rectangle {
-                                // The selected row says what its origin icon means.
-                                property <string> origin-note: i != root.selected ? ""
-                                    : row.origin == 1 ? "Not seen at the bank yet"
-                                    : row.origin == 2 ? "Edited after import" : "";
-                                property <string> second-line: self.origin-note == "" ? row.memo
-                                    : row.memo == "" ? self.origin-note : self.origin-note + " · " + row.memo;
+                                // Hovering the origin icon explains it. The icon has no TouchArea of
+                                // its own, so a click on it still selects the row.
+                                property <length> icon-x: origin-icon.absolute-position.x - self.absolute-position.x;
+                                property <length> icon-y: origin-icon.absolute-position.y - self.absolute-position.y;
+                                property <bool> origin-hover: row.origin != 0 && touch.has-hover
+                                    && touch.mouse-x >= self.icon-x - 4px && touch.mouse-x <= self.icon-x + 17px
+                                    && touch.mouse-y >= self.icon-y - 4px && touch.mouse-y <= self.icon-y + 17px;
                                 height: Theme.row-height;
                                 background: i == root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
 
@@ -756,19 +757,20 @@ export component AppWindow inherits Window {
                                                 overflow: elide;
                                                 horizontal-stretch: 0;
                                             }
-                                            if row.origin != 0: VerticalLayout {
+                                            VerticalLayout {
                                                 alignment: center;
-                                                Icon {
+                                                origin-icon := Icon {
                                                     data: row.origin == 1 ? Icons.hand : Icons.pencil;
-                                                    color: Theme.text-faint;
-                                                    width: 13px;
+                                                    visible: row.origin != 0;
+                                                    color: origin-hover ? Theme.text : Theme.text-faint;
+                                                    width: row.origin != 0 ? 13px : 0px;
                                                     height: 13px;
                                                 }
                                             }
                                             Rectangle { horizontal-stretch: 1; }
                                         }
-                                        if second-line != "": Text {
-                                            text: second-line;
+                                        if row.memo != "": Text {
+                                            text: row.memo;
                                             font-size: Theme.font-xs;
                                             color: Theme.text-faint;
                                             overflow: elide;
@@ -889,6 +891,22 @@ export component AppWindow inherits Window {
                                                 vertical-alignment: center;
                                             }
                                         }
+                                    }
+                                }
+                                if origin-hover: Rectangle {
+                                    x: icon-x + 20px;
+                                    y: icon-y + 6px - self.height / 2;
+                                    width: tip.preferred-width + 16px;
+                                    height: 22px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface-alt;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    tip := Text {
+                                        text: row.origin == 1 ? "Typed in Ledgerly · not seen at the bank yet" : "Edited after import";
+                                        font-size: Theme.font-xs;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
                                     }
                                 }
                                 Rectangle {
