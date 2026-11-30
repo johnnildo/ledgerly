@@ -2224,6 +2224,11 @@ fn wire_splitwise(app: &AppWindow, state: &Shared) {
         sw::group_account(&app, &mut s.borrow_mut(), i.max(0) as usize, choice.max(0) as usize);
     });
     let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_person_picked(move |i| {
+        let Some(app) = weak.upgrade() else { return };
+        sw::person_picked(&app, &mut s.borrow_mut(), i.max(0) as usize);
+    });
+    let (weak, s) = (app.as_weak(), state.clone());
     ui.on_save(move || {
         let Some(app) = weak.upgrade() else { return };
         sw::save(&app, &mut s.borrow_mut());

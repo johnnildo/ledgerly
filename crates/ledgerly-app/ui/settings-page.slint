@@ -23,6 +23,11 @@ export global SettingsUi {
     in-out property <string> pay-received;
     in property <[GroupRow]> groups;
     in property <[string]> accounts;
+    // Whose books these are: the key owner first, then the others in the key's groups.
+    in property <[string]> people;
+    in-out property <int> person-index;
+    in property <string> person-note;
+    callback person-picked(int);
     in property <string> message;
     in property <bool> message-warning;
     // Something changed since the last save: the Save button is live.
@@ -98,6 +103,27 @@ export component SettingsPage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: end;
                     PrimaryButton { text: "Load groups"; clicked => { SettingsUi.connect(); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "WHOSE BOOKS ARE THESE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    ComboBox {
+                        width: 240px;
+                        model: SettingsUi.people;
+                        current-index <=> SettingsUi.person-index;
+                        selected => { SettingsUi.person-picked(self.current-index); }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: SettingsUi.person-note;
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                    vertical-alignment: bottom;
                 }
             }
             HorizontalLayout {

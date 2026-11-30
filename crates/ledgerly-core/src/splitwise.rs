@@ -3,7 +3,8 @@
 //! transaction can be split with a group from Ledgerly.
 //!
 //! Amounts follow Splitwise's own sign for the user: positive when you lent (the other person
-//! owes you), negative when they lent you. Settle-ups come in as transfers named by
+//! owes you), negative when they lent you. The user is the key's owner, unless Settings says the
+//! books are someone else's in the group (`splitwise_books_of`: a key shared in a household). Settle-ups come in as transfers named by
 //! `PaymentLabels` ("Payment sent" when you paid, "Payment received" when they did, unless set
 //! otherwise in Settings).
 
@@ -20,8 +21,19 @@ pub const SOURCE: &str = "splitwise";
 pub struct Group {
     pub id: i64,
     pub name: String,
-    /// Other members: (user id, first name).
+    /// Every member: (user id, first name).
     pub members: Vec<(i64, String)>,
+}
+
+impl Group {
+    pub fn has(&self, user: i64) -> bool {
+        self.members.iter().any(|(id, _)| *id == user)
+    }
+
+    /// Everyone but `user`.
+    pub fn others(&self, user: i64) -> Vec<(i64, String)> {
+        self.members.iter().filter(|(id, _)| *id != user).cloned().collect()
+    }
 }
 
 /// One expense as it concerns the user.
@@ -72,7 +84,7 @@ fn money(c: i64) -> String {
     format!("{}.{:02}", c / 100, c % 100)
 }
 
-pub fn parse_groups(v: &Value, me: i64) -> Vec<Group> {
+pub fn parse_groups(v: &Value) -> Vec<Group> {
     v["groups"]
         .as_array()
         .into_iter()
@@ -85,10 +97,7 @@ pub fn parse_groups(v: &Value, me: i64) -> Vec<Group> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|m| {
-                    let id = m["id"].as_i64()?;
-                    (id != me).then(|| (id, m["first_name"].as_str().unwrap_or("").to_string()))
-                })
+                .filter_map(|m| Some((m["id"].as_i64()?, m["first_name"].as_str().unwrap_or("").to_string())))
                 .collect(),
         })
         .collect()
@@ -111,6 +120,8 @@ impl Default for PaymentLabels {
 
 const SENT_KEY: &str = "splitwise.payment_sent";
 const RECEIVED_KEY: &str = "splitwise.payment_received";
+/// "<user id>\t<first name>"; absent when the books are the key owner's.
+const BOOKS_KEY: &str = "splitwise.books_of";
 
 /// An expense as it concerns user `me`; None when they are not in it.
 pub fn entry(e: &Value, me: i64, labels: &PaymentLabels) -> Option<Entry> {
@@ -204,8 +215,7 @@ impl Api for Http {
     }
 
     fn groups(&self) -> Result<Vec<Group>> {
-        let me = self.current_user()?;
-        Ok(parse_groups(&self.get("get_groups", &[])?, me))
+        Ok(parse_groups(&self.get("get_groups", &[])?))
     }
 
     fn expenses(&self, group_id: i64, since: Option<NaiveDate>) -> Result<Vec<Value>> {
@@ -279,6 +289,25 @@ impl Db {
     pub fn payment_labels(&self) -> Result<PaymentLabels> {
         let d = PaymentLabels::default();
         Ok(PaymentLabels { sent: self.setting(SENT_KEY)?.unwrap_or(d.sent), received: self.setting(RECEIVED_KEY)?.unwrap_or(d.received) })
+    }
+
+    /// Whose books these are when the key is someone else's: (Splitwise user id, first name).
+    /// None: the key owner's.
+    pub fn splitwise_books_of(&self) -> Result<Option<(i64, String)>> {
+        Ok(self.setting(BOOKS_KEY)?.and_then(|v| {
+            let (id, name) = v.split_once('\t')?;
+            Some((id.parse().ok()?, name.to_string()))
+        }))
+    }
+
+    pub fn set_splitwise_books_of(&self, who: Option<(i64, &str)>) -> Result<()> {
+        match who {
+            Some((id, name)) => self.set_setting(BOOKS_KEY, &format!("{id}\t{}", name.trim())),
+            None => {
+                self.conn.execute("DELETE FROM settings WHERE key = ?1", params![BOOKS_KEY])?;
+                Ok(())
+            }
+        }
     }
 
     pub fn set_payment_labels(&self, labels: &PaymentLabels) -> Result<()> {
@@ -417,8 +446,22 @@ mod tests {
         let own = PaymentLabels { sent: "Paid".into(), received: "Got paid".into() };
         assert_eq!(entry(&expense(13, "2026-11-01T15:00:00Z", "Payment", "12.00", true, false), 1, &own).unwrap().payee, "Paid");
         assert!(entry(&expense(12, "2026-11-01T15:00:00Z", "x", "1", false, false), 99, &labels).is_none(), "not in it");
-        let groups = parse_groups(&json!({"groups": [{"id": 0, "name": "Non-group"}, {"id": 7, "name": "Casey & Jordan", "members": [{"id": 1, "first_name": "Jordan"}, {"id": 2, "first_name": "Casey"}]}]}), 1);
-        assert_eq!(groups, [Group { id: 7, name: "Casey & Jordan".into(), members: vec![(2, "Casey".into())] }]);
+        let groups = parse_groups(&json!({"groups": [{"id": 0, "name": "Non-group"}, {"id": 7, "name": "Casey & Jordan", "members": [{"id": 1, "first_name": "Jordan"}, {"id": 2, "first_name": "Casey"}]}]}));
+        assert_eq!(groups, [Group { id: 7, name: "Casey & Jordan".into(), members: vec![(1, "Jordan".into()), (2, "Casey".into())] }]);
+        assert_eq!(groups[0].others(2), [(1, "Jordan".to_string())]);
+        assert!(groups[0].has(1) && !groups[0].has(3));
+        // The same expense from the other member's side.
+        assert_eq!(entry(&expense(14, "2026-11-01T15:00:00Z", "Costco", "41.20", false, false), 2, &labels).unwrap().amount_cents, 0);
+    }
+
+    #[test]
+    fn books_of_someone_else_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.splitwise_books_of().unwrap(), None);
+        db.set_splitwise_books_of(Some((42, " Casey "))).unwrap();
+        assert_eq!(db.splitwise_books_of().unwrap(), Some((42, "Casey".into())));
+        db.set_splitwise_books_of(None).unwrap();
+        assert_eq!(db.splitwise_books_of().unwrap(), None);
     }
 
     #[test]
