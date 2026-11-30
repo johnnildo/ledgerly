@@ -51,6 +51,10 @@ Migrations are numbered SQL steps in `db.rs`, applied in order from `PRAGMA user
   import id) with the same amount within 7 days is taken over instead of duplicated.
 - **Splitwise imports** compare by Splitwise id. Only a new amount counts as a change; deleted
   expenses are removed. A split created from Ledgerly is dated the day it is added.
+- **Whose books** (Settings): a household can share one Splitwise key, each with their own
+  Ledgerly. The setting picks the group member the books belong to (the key's owner by default):
+  imports show that member's side and splits are recorded as paid by them. A group they are not
+  in is refused rather than imported with wrong amounts.
 - **Typed transactions** ("New transaction") start uncategorised; a later import of the same
   amount takes them over, as above.
 - **Splits**: "Split by category…" keeps the row as the parent (category `Split`, left out of

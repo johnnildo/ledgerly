@@ -514,6 +514,32 @@ pub fn run(dir: &Path) -> Result<()> {
     imp.invoke_skip();
     println!("   {}; again: nothing new", app.get_notice());
 
+    // A key shared in a household: these books are Tester's, so a split is paid by Tester.
+    app.set_page(7);
+    app.invoke_page_shown(7);
+    let set = app.global::<SettingsUi>();
+    set.invoke_connect();
+    ensure!(set.get_people().row_count() == 2, "whose books should offer Alex and Tester: {}", set.get_message());
+    set.invoke_person_picked(1);
+    set.invoke_save();
+    ensure!(state.borrow().db.splitwise_books_of()?.is_some_and(|(id, _)| id == FakeSplitwise::OTHER), "not saved: {}", set.get_message());
+    println!("06f2 whose books: {} | render {}", set.get_person_note(), ms(shot("06f2-whose-books.png")?));
+    app.set_page(0);
+    let before = tester().unwrap_or(0);
+    // The register has moved on since the first split: take whatever row is there now.
+    let half = state.borrow().register.tx_at(row).map(|t| (t.amount_cents.abs() as f64 / 2.0).round() as i64).context("row")?;
+    app.invoke_split_start(row as i32);
+    split.set_their_share("50%".into());
+    split.invoke_create();
+    ensure!(!split.get_open(), "split as Tester failed: {}", split.get_message());
+    let payer = fake.made.borrow().last().map(|v| v["users"][0]["user_id"].as_i64());
+    ensure!(payer == Some(Some(FakeSplitwise::OTHER)), "the split must be paid by Tester, got {payer:?}");
+    ensure!(tester() == Some(before + half), "Tester's books gain what Alex owes: {:?}", tester());
+    println!("   {}", app.get_notice());
+    set.invoke_person_picked(0);
+    set.invoke_save();
+    ensure!(state.borrow().db.splitwise_books_of()?.is_none(), "back to the key owner");
+
     // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
     let inbox = work.join("inbox");
     std::fs::create_dir_all(&inbox)?;
@@ -986,7 +1012,9 @@ impl FakeSplitwise {
     const OTHER: i64 = 2;
     const GROUP: i64 = 77;
 
-    fn expense(&self, description: &str, date: &str, their_share_cents: i64) -> serde_json::Value {
+    /// `payer` paid; the other member owes `their_share_cents`.
+    fn expense(&self, description: &str, date: &str, their_share_cents: i64, payer: i64) -> serde_json::Value {
+        let other = if payer == Self::ME { Self::OTHER } else { Self::ME };
         let share = format!("{}.{:02}", their_share_cents / 100, their_share_cents % 100);
         serde_json::json!({
             "id": 900_000 + self.made.borrow().len() as i64,
@@ -996,14 +1024,14 @@ impl FakeSplitwise {
             "payment": false,
             "deleted_at": null,
             "users": [
-                {"user_id": Self::ME, "net_balance": share},
-                {"user_id": Self::OTHER, "net_balance": format!("-{share}")},
+                {"user_id": payer, "net_balance": share},
+                {"user_id": other, "net_balance": format!("-{share}")},
             ],
         })
     }
 
     fn add(&self, description: &str, cost_cents: i64) {
-        let v = self.expense(description, &chrono::Local::now().date_naive().to_string(), cost_cents / 2);
+        let v = self.expense(description, &chrono::Local::now().date_naive().to_string(), cost_cents / 2, Self::ME);
         self.made.borrow_mut().push(v);
     }
 }
@@ -1013,13 +1041,13 @@ impl ledgerly_core::splitwise::Api for FakeSplitwise {
         Ok(Self::ME)
     }
     fn groups(&self) -> Result<Vec<ledgerly_core::splitwise::Group>> {
-        Ok(vec![ledgerly_core::splitwise::Group { id: Self::GROUP, name: "Test group".into(), members: vec![(Self::OTHER, "Tester".into())] }])
+        Ok(vec![ledgerly_core::splitwise::Group { id: Self::GROUP, name: "Test group".into(), members: vec![(Self::ME, "Alex".into()), (Self::OTHER, "Tester".into())] }])
     }
     fn expenses(&self, _group_id: i64, _since: Option<chrono::NaiveDate>) -> Result<Vec<serde_json::Value>> {
         Ok(self.made.borrow().clone())
     }
     fn create(&self, new: &ledgerly_core::splitwise::NewExpense) -> Result<serde_json::Value> {
-        let v = self.expense(&new.description, &new.date.to_string(), new.their_share_cents);
+        let v = self.expense(&new.description, &new.date.to_string(), new.their_share_cents, new.me);
         self.made.borrow_mut().push(v.clone());
         Ok(v)
     }
