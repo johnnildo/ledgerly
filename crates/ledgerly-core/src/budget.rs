@@ -969,6 +969,7 @@ mod tests {
             category: "Bills:Electricity".into(),
             memo: String::new(),
             amount_cents: cents,
+            edited: false,
         }
     }
 

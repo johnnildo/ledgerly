@@ -287,6 +287,25 @@ mod tests {
     }
 
     #[test]
+    fn hand_edits_are_marked_until_a_bank_row_takes_over() {
+        let mut db = db();
+        let edited = |db: &Db, id: &str| get(db, id).unwrap().edited;
+        db.import_new(&[bank("b", "2026-11-23", -2_099)]).unwrap();
+        let t = get(&db, "b").unwrap();
+        db.update_transaction("b", &t.date, &t.payee, &t.memo, t.amount_cents).unwrap();
+        assert!(!edited(&db, "b"), "saving without a change");
+        let shopping = db.categories().unwrap().into_iter().find(|c| c.name == "Shopping").unwrap().id;
+        db.set_transaction_category("b", shopping).unwrap();
+        assert!(!edited(&db, "b"), "a category is not an edit");
+        db.update_transaction("b", &t.date, "Pool", &t.memo, t.amount_cents).unwrap();
+        assert!(edited(&db, "b"));
+        let typed = db.add_transaction("Visa", "2026-11-25", "Mixed", "", -5_000).unwrap();
+        db.update_transaction(&typed, "2026-11-25", "Mixed up", "", -5_000).unwrap();
+        db.import_new(&[bank("c", "2026-11-26", -5_000)]).unwrap();
+        assert!(!edited(&db, &typed), "taken over by the bank row: what it says now came in");
+    }
+
+    #[test]
     fn transfers_and_splits_do_not_mix() {
         let mut db = db();
         db.split_transaction("card", &[part("Shopping", -1_026), part("Kids:Activities", -2_100)]).unwrap();

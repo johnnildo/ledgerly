@@ -273,8 +273,10 @@ impl Db {
     pub fn update_transaction(&mut self, tx_id: &str, date: &str, payee: &str, memo: &str, amount_cents: i64) -> Result<bool> {
         ensure!(NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(), "\"{date}\" is not a date like 2026-11-18");
         let t = self.conn.transaction()?;
-        let (old_date, old_amount, split_of): (String, i64, Option<String>) = t
-            .query_row("SELECT date, amount_cents, split_of FROM transactions WHERE id = ?1", params![tx_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let (old_date, old_amount, split_of, old_payee, old_memo): (String, i64, Option<String>, String, String) = t
+            .query_row("SELECT date, amount_cents, split_of, payee, memo FROM transactions WHERE id = ?1", params![tx_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .optional()?
             .with_context(|| format!("transaction {tx_id} not found"))?;
         if split_of.is_some() {
@@ -283,9 +285,10 @@ impl Db {
         let parts: i64 = t.query_row("SELECT COUNT(*) FROM transactions WHERE split_of = ?1", params![tx_id], |r| r.get(0))?;
         ensure!(parts == 0 || amount_cents == old_amount, "this transaction is split: change the split first, or take it apart");
         t.execute("UPDATE transactions SET date = ?2, payee = ?3 WHERE split_of = ?1", params![tx_id, date, payee.trim()])?;
+        let changed = date != old_date || payee.trim() != old_payee || memo.trim() != old_memo || amount_cents != old_amount;
         let n = t.execute(
-            "UPDATE transactions SET date = ?2, payee = ?3, memo = ?4, amount_cents = ?5 WHERE id = ?1",
-            params![tx_id, date, payee.trim(), memo.trim(), amount_cents],
+            "UPDATE transactions SET date = ?2, payee = ?3, memo = ?4, amount_cents = ?5, edited = edited OR ?6 WHERE id = ?1",
+            params![tx_id, date, payee.trim(), memo.trim(), amount_cents, changed],
         )?;
         ensure!(n == 1, "transaction {tx_id} not found");
         let partner: Option<String> = t.query_row("SELECT transfer_id FROM transactions WHERE id = ?1", params![tx_id], |r| r.get(0))?;
