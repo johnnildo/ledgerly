@@ -54,7 +54,12 @@ EOF
 # An ad-hoc signature: Apple Silicon runs nothing unsigned, and the bundle changed after linking.
 codesign --force --deep --sign - "$app"
 
+# The disk image holds the app and a shortcut to Applications to drag it onto.
+stage="$out/dmg"
+mkdir -p "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
 dmg="packaging/macos/Ledgerly-$version.dmg"
 rm -f "$dmg"
-hdiutil create -volname Ledgerly -srcfolder "$app" -ov -format UDZO "$dmg"
+hdiutil create -volname Ledgerly -srcfolder "$stage" -ov -format UDZO "$dmg"
 echo "$dmg"
