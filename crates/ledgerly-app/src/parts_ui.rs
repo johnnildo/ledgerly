@@ -4,6 +4,7 @@
 use crate::categories::{UNGROUPED, split_name};
 use crate::controller::{AppState, after_import, reselect};
 use crate::register::{money, pretty_date};
+use crate::applog::logged;
 use crate::{AppWindow, PartRow};
 use ledgerly_core::splits::Part;
 use ledgerly_core::{SPLIT, is_built_in, money::parse_cents};
@@ -228,7 +229,7 @@ pub fn save(app: &AppWindow, st: &mut AppState) {
             reselect(app, st, &id);
             crate::notice::show(&app, format!("Split into {n} parts.").into());
         }
-        Err(e) => app.set_parts_message(format!("{e:#}").into()),
+        Err(e) => app.set_parts_message(logged(format!("{e:#}")).into()),
     }
 }
 
@@ -242,7 +243,7 @@ pub fn unsplit(app: &AppWindow, st: &mut AppState) {
             reselect(app, st, &id);
             crate::notice::show(&app, "No longer split; it has no category now.".into());
         }
-        Err(e) => app.set_parts_message(format!("{e:#}").into()),
+        Err(e) => app.set_parts_message(logged(format!("{e:#}")).into()),
     }
 }
 

@@ -4,6 +4,7 @@
 slint::include_modules!();
 
 mod accounts;
+mod applog;
 mod attachments;
 mod bills;
 mod budget;
@@ -45,6 +46,23 @@ fn main() -> anyhow::Result<()> {
         let dir = args.get(pos + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "demo-shots".into());
         return demo::run(&dir);
     }
+    applog::init();
+    let result = run(&args);
+    match &result {
+        Ok(()) => applog::info("Ledgerly closed"),
+        Err(e) => {
+        // Opened from the Finder, the Start menu or a dock, nobody sees stderr: say it in a
+        // window too.
+        let text = format!("Ledgerly stopped: {e:#}");
+        applog::error(&text);
+        let log = applog::path().map(|p| format!("\n\nThe log is {}.", p.display())).unwrap_or_default();
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Ledgerly").set_description(format!("{text}{log}")).show();
+        }
+    }
+    result
+}
+
+fn run(args: &[String]) -> anyhow::Result<()> {
     // Bank files given on the command line (a double-click in the file manager). If Ledgerly is
     // running already, they go to it and this one ends.
     let files: Vec<std::path::PathBuf> = args[1..].iter().filter(|a| is_bank_file(a)).map(std::path::PathBuf::from).collect();
@@ -207,7 +225,9 @@ fn listen_for_drops(weak: slint::Weak<AppWindow>, attempt: u32) {
                 // SAFETY: winit's display and surface live as long as the window, which is the
                 // program's.
                 if let Err(e) = unsafe { dropped::wayland::listen(display, surface, deliver) } {
-                    eprintln!("Dropping files on the window will not work: {e:#}");
+                    let text = format!("Dropping files on the window will not work: {e:#}");
+                    applog::error(&text);
+                    eprintln!("{text}");
                 }
             }
             _ => {}
