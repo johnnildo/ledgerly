@@ -2,6 +2,7 @@
 //! handles every callback. The UI never talks to SQLite directly.
 
 use crate::AppWindow;
+use crate::applog::logged;
 use crate::accounts::{Accounts, balance};
 use crate::budget::{Budget, Detail, Move, Period};
 use crate::{BillsUi, BudgetUi, CashflowUi, ImportUi};
@@ -238,7 +239,7 @@ fn after_category_change(app: &AppWindow, st: &mut AppState, select: Option<i64>
             push_register(app, st, took);
             push_categories(app, st);
         }
-        Err(e) => message = format!("Could not reload: {e:#}"),
+        Err(e) => message = logged(format!("Could not reload: {e:#}")),
     }
     let row = select.and_then(|id| st.categories.row_of(id));
     app.set_cat_selected(row.map_or(-1, |r| r as i32));
@@ -296,7 +297,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
                 Ok(ledgerly_core::transfers::Linked::Created { .. }) => {
                     format!("Nothing matched in {account}, so the other side was added there: {} on {}.", money(-tx.amount_cents), crate::register::pretty_date(&tx.date))
                 }
-                Err(e) => format!("Could not link the transfer: {e:#}"),
+                Err(e) => logged(format!("Could not link the transfer: {e:#}")),
             };
             after_import(&app, st);
             reselect(&app, st, &tx.id);
@@ -314,7 +315,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             reselect(&app, st, &tx.id);
             crate::notice::show(&app, match result {
                 Ok(()) => "No category now.".to_string(),
-                Err(e) => format!("Could not clear the category: {e:#}"),
+                Err(e) => logged(format!("Could not clear the category: {e:#}")),
             }
             .into());
             return;
@@ -326,7 +327,7 @@ fn wire_register(app: &AppWindow, state: &Shared) {
             reselect(&app, st, &tx.id);
             crate::notice::show(&app, match result {
                 Ok(()) => format!("No longer split: all of it is under {category} now."),
-                Err(e) => format!("Could not change the category: {e:#}"),
+                Err(e) => logged(format!("Could not change the category: {e:#}")),
             }
             .into());
             return;
@@ -452,7 +453,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
                 let (parent, leaf) = split_name(name.trim());
                 after_category_change(&app, st, Some(id), format!("Added \"{leaf}\" to {parent}. It is in the category dropdown now."))
             }
-            Err(e) => app.set_cat_message(format!("{e:#}").into()),
+            Err(e) => app.set_cat_message(logged(format!("{e:#}")).into()),
         }
     });
 
@@ -487,7 +488,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
                 st.categories.pending_merge =
                     Some(PendingMerge { id, from_name: old, new_name: new_name.to_string(), into_id, into_name });
             }
-            Err(e) => app.set_cat_message(format!("{e:#}").into()),
+            Err(e) => app.set_cat_message(logged(format!("{e:#}")).into()),
         }
     });
 
@@ -500,7 +501,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
         match st.db.rename_category(m.id, &m.new_name, true) {
             Ok(_) => after_category_change(&app, st, Some(m.into_id), format!("Merged \"{}\" into \"{}\".", m.from_name, m.into_name)),
             Err(e) => {
-                app.set_cat_message(format!("{e:#}").into());
+                app.set_cat_message(logged(format!("{e:#}")).into());
                 app.set_cat_merge_pending(false);
             }
         }
@@ -548,7 +549,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
             }
             Err(e) => {
                 app.set_cat_delete_pending(false);
-                app.set_cat_message(format!("{e:#}").into());
+                app.set_cat_message(logged(format!("{e:#}")).into());
             }
         }
     });
@@ -569,7 +570,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
                 };
                 after_category_change(&app, st, Some(id), message);
             }
-            Err(e) => app.set_cat_message(format!("{e:#}").into()),
+            Err(e) => app.set_cat_message(logged(format!("{e:#}")).into()),
         }
     });
 }
@@ -651,7 +652,7 @@ fn wire_accounts(app: &AppWindow, state: &Shared) {
         let message = match st.db.set_account_archived(id, archived).and_then(|_| st.accounts.reload(&st.db)) {
             Ok(()) if archived => format!("Archived \"{}\". Its transactions stay in the register.", account.name),
             Ok(()) => format!("\"{}\" is open again and counted in the totals.", account.name),
-            Err(e) => format!("{e:#}"),
+            Err(e) => logged(format!("{e:#}")),
         };
         push_accounts(&app, st);
         app.set_acc_message_warning(st.accounts.get(id).is_some_and(|a| a.archived != archived));
@@ -673,7 +674,7 @@ fn push_attachments(app: &AppWindow, st: &mut AppState, message: String) {
                 set_preview(app, st, list.first().map_or(-1, |a| a.id));
             }
         }
-        Err(e) => app.set_att_message(format!("Could not read the attachments: {e:#}").into()),
+        Err(e) => app.set_att_message(logged(format!("Could not read the attachments: {e:#}")).into()),
     }
 }
 
@@ -720,7 +721,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let scratch = std::env::temp_dir().join("ledgerly-paste");
         let message = match crate::clipboard::paste(&scratch) {
             Ok(paths) => attach_files(&mut guard, &paths),
-            Err(e) => format!("{e:#}"),
+            Err(e) => logged(format!("{e:#}")),
         };
         let _ = std::fs::remove_dir_all(&scratch);
         push_attachments(&app, &mut guard, message);
@@ -739,7 +740,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let Ok(Some(a)) = st.db.attachment(i64::from(id)) else { return };
         let path = st.attachments_dir.join(&a.file);
         if let Err(e) = crate::platform::open_path(&path) {
-            app.set_att_message(format!("Could not open {}: {e}", a.name).into());
+            app.set_att_message(logged(format!("Could not open {}: {e}", a.name)).into());
         }
     });
 
@@ -761,7 +762,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
             4 | 5 => {
                 // Categories or transactions may have changed since the page was last shown.
                 if let Err(e) = st.db.budget_data().map(|d| st.budget.data = d) {
-                    app.global::<BudgetUi>().set_message(format!("Could not read the budget: {e:#}").into());
+                    app.global::<BudgetUi>().set_message(logged(format!("Could not read the budget: {e:#}")).into());
                 }
                 if page == 4 { push_budget(&app, st) } else { push_bills(&app, st) }
             }
@@ -821,7 +822,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         let message = match st.db.remove_attachment(&st.attachments_dir, i64::from(id)) {
             Ok(a) => format!("Deleted \"{}\".", a.name),
-            Err(e) => format!("{e:#}"),
+            Err(e) => logged(format!("{e:#}")),
         };
         push_attachments(&app, st, message);
     });
@@ -834,7 +835,7 @@ fn attach_files(st: &mut AppState, paths: &[PathBuf]) -> String {
     for p in paths {
         match st.db.add_attachment(&st.attachments_dir, &tx_id, p) {
             Ok(_) => added += 1,
-            Err(e) => failed.push(format!("{e:#}")),
+            Err(e) => failed.push(logged(format!("{e:#}"))),
         }
     }
     match (added, failed.is_empty()) {
@@ -884,7 +885,7 @@ fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
     let list = match st.db.all_attachments() {
         Ok(l) => l,
         Err(e) => {
-            app.set_all_att_summary(format!("Could not read the attachments: {e:#}").into());
+            app.set_all_att_summary(logged(format!("Could not read the attachments: {e:#}")).into());
             return;
         }
     };
@@ -1097,7 +1098,7 @@ fn after_budget_change(app: &AppWindow, st: &mut AppState, result: anyhow::Resul
             st.budget.data = data;
             m
         }
-        Err(e) => format!("{e:#}"),
+        Err(e) => logged(format!("{e:#}")),
     };
     app.global::<BudgetUi>().set_message(message.into());
     push_budget(app, st);
@@ -1595,7 +1596,7 @@ fn wire_bills(app: &AppWindow, state: &Shared) {
                     push_cashflow(&app, st);
                 }
             }
-            Err(e) => ui.set_e_message(format!("{e:#}").into()),
+            Err(e) => ui.set_e_message(logged(format!("{e:#}")).into()),
         }
     });
 
@@ -1647,7 +1648,7 @@ fn wire_bills(app: &AppWindow, state: &Shared) {
                     push_cashflow(&app, st);
                 }
             }
-            Err(e) => ui.set_e_message(format!("{e:#}").into()),
+            Err(e) => ui.set_e_message(logged(format!("{e:#}")).into()),
         }
     });
 }
@@ -1783,7 +1784,7 @@ fn wire_cashflow(app: &AppWindow, state: &Shared) {
         let result = if text.trim().is_empty() { Ok(None) } else { ledgerly_core::money::parse_cents(&text).map(|c| Some(c.abs())) };
         match result.and_then(|m| st.db.set_min_balance(&account, m)) {
             Ok(()) => push_cashflow(&app, st),
-            Err(e) => app.global::<CashflowUi>().set_message(format!("{e:#}").into()),
+            Err(e) => app.global::<CashflowUi>().set_message(logged(format!("{e:#}")).into()),
         }
     });
 }
@@ -1825,7 +1826,7 @@ fn start_csv(app: &AppWindow, st: &mut AppState, path: PathBuf) {
         Err(e) => {
             ui.set_step(2);
             ui.set_about(path.display().to_string().into());
-            ui.set_message(format!("{e:#}").into());
+            ui.set_message(logged(format!("{e:#}")).into());
             ui.set_open(true);
             return;
         }
@@ -1869,7 +1870,7 @@ fn show_csv_preview(app: &AppWindow, st: &mut AppState) {
     let (me, plan) = match planned {
         Ok(p) => p,
         Err(e) => {
-            ui.set_message(format!("{e:#}").into());
+            ui.set_message(logged(format!("{e:#}")).into());
             return;
         }
     };
@@ -1982,7 +1983,7 @@ fn next_import(app: &AppWindow, st: &mut AppState) {
         Err(e) => {
             ui.set_step(2);
             ui.set_about(path.display().to_string().into());
-            ui.set_message(format!("{e:#}").into());
+            ui.set_message(logged(format!("{e:#}")).into());
             ui.set_open(true);
             return;
         }
@@ -2080,7 +2081,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
             csv.account = account.clone();
             let link = csv.link.clone();
             if let Err(e) = st.db.set_account_link(&link, &account) {
-                ui.set_message(format!("{e:#}").into());
+                ui.set_message(logged(format!("{e:#}")).into());
                 return;
             }
             show_csv_preview(&app, st);
@@ -2090,7 +2091,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
         let acctid = cur.statement.acctid.clone();
         cur.account = account.clone();
         if let Err(e) = st.db.set_account_link(&acctid, &account) {
-            ui.set_message(format!("{e:#}").into());
+            ui.set_message(logged(format!("{e:#}")).into());
             return;
         }
         show_import_preview(&app, st);
@@ -2108,7 +2109,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
                     crate::notice::show(&app, message.into());
                     next_import(&app, st);
                 }
-                Err(e) => app.global::<ImportUi>().set_message(format!("Could not import: {e:#}").into()),
+                Err(e) => app.global::<ImportUi>().set_message(logged(format!("Could not import: {e:#}")).into()),
             }
             return;
         }
@@ -2121,7 +2122,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
                     next_import(&app, st);
                 }
                 Err(e) => {
-                    app.global::<ImportUi>().set_message(format!("Could not import: {e:#}").into());
+                    app.global::<ImportUi>().set_message(logged(format!("Could not import: {e:#}")).into());
                     st.imports.csv = Some(csv);
                 }
             }
@@ -2156,7 +2157,7 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
                 next_import(&app, st);
             }
             Err(e) => {
-                app.global::<ImportUi>().set_message(format!("Could not import: {e:#}").into());
+                app.global::<ImportUi>().set_message(logged(format!("Could not import: {e:#}")).into());
                 st.imports.current = Some(cur);
             }
         }
@@ -2197,6 +2198,17 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
 fn wire_splitwise(app: &AppWindow, state: &Shared) {
     use crate::splitwise_ui as sw;
     let ui = app.global::<crate::SettingsUi>();
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    let log = crate::applog::path();
+    ui.set_log_path(log.as_deref().map(crate::applog::shown).unwrap_or_default().into());
+    let weak = app.as_weak();
+    ui.on_open_log(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let Some(path) = &log else { return };
+        if let Err(e) = crate::platform::open_path(path) {
+            crate::notice::show(&app, format!("Could not open the log: {e:#}").into());
+        }
+    });
 
     let (weak, s) = (app.as_weak(), state.clone());
     ui.on_save_key(move |key| {
@@ -2267,7 +2279,7 @@ fn wire_splitwise(app: &AppWindow, state: &Shared) {
 /// Recomputes the report from the database (transactions may have changed) and shows it.
 fn show_reports(app: &AppWindow, st: &mut AppState) {
     if let Err(e) = crate::reports_ui::load(&st.db, &mut st.reports) {
-        app.global::<crate::ReportsUi>().set_message(format!("Could not build the report: {e:#}").into());
+        app.global::<crate::ReportsUi>().set_message(logged(format!("Could not build the report: {e:#}")).into());
         return;
     }
     crate::reports_ui::push(app, &st.reports);
@@ -2321,7 +2333,7 @@ fn wire_reports(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         let group = WorthGroup::ALL[(group.max(0) as usize).min(WorthGroup::ALL.len() - 1)];
         if let Err(e) = st.db.set_worth_group(&account, group) {
-            app.global::<crate::ReportsUi>().set_message(format!("{e:#}").into());
+            app.global::<crate::ReportsUi>().set_message(logged(format!("{e:#}")).into());
             return;
         }
         show_reports(&app, st);
@@ -2332,7 +2344,7 @@ fn wire_reports(app: &AppWindow, state: &Shared) {
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
         if let Err(e) = st.db.set_worth_counted(&account, counted) {
-            app.global::<crate::ReportsUi>().set_message(format!("{e:#}").into());
+            app.global::<crate::ReportsUi>().set_message(logged(format!("{e:#}")).into());
             return;
         }
         show_reports(&app, st);
@@ -2377,7 +2389,7 @@ fn wire_delete(app: &AppWindow, state: &Shared) {
                 after_import(&app, st);
                 crate::notice::show(&app, format!("Deleted {what}.").into());
             }
-            Err(e) => app.set_del_message(format!("Not deleted: {e:#}").into()),
+            Err(e) => app.set_del_message(logged(format!("Not deleted: {e:#}")).into()),
         }
     });
 }
@@ -2518,7 +2530,7 @@ fn wire_edit(app: &AppWindow, state: &Shared) {
                     show_transaction(&app, st, &id);
                     crate::notice::show(&app, format!("Added to {account}. Pick its category in the register.").into());
                 }
-                Err(e) => app.set_edit_message(format!("{e:#}").into()),
+                Err(e) => app.set_edit_message(logged(format!("{e:#}")).into()),
             }
             return;
         }
@@ -2532,7 +2544,7 @@ fn wire_edit(app: &AppWindow, state: &Shared) {
                 let also = if mirrored { " The other side of the transfer followed." } else { "" };
                 crate::notice::show(&app, format!("Saved.{also}").into());
             }
-            Err(e) => app.set_edit_message(format!("{e:#}").into()),
+            Err(e) => app.set_edit_message(logged(format!("{e:#}")).into()),
         }
     });
 }
@@ -2589,7 +2601,7 @@ fn wire_link(app: &AppWindow, state: &Shared) {
         reselect(&app, st, &tx_id);
         crate::notice::show(&app, match result {
             Ok(()) => format!("Linked with the other side in {account}."),
-            Err(e) => format!("Could not link the transfer: {e:#}"),
+            Err(e) => logged(format!("Could not link the transfer: {e:#}")),
         }
         .into());
     });
@@ -2606,7 +2618,7 @@ fn wire_link(app: &AppWindow, state: &Shared) {
         reselect(&app, st, &tx_id);
         crate::notice::show(&app, match result {
             Ok(_) => format!("Added the other side in {account}."),
-            Err(e) => format!("Could not add the other side: {e:#}"),
+            Err(e) => logged(format!("Could not add the other side: {e:#}")),
         }
         .into());
     });

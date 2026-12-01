@@ -458,6 +458,8 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(!app.get_splitwise_ready(), "Splitwise must start switched off");
     app.set_page(7);
     app.invoke_page_shown(7);
+    let about = app.global::<SettingsUi>();
+    ensure!(about.get_version() == env!("CARGO_PKG_VERSION") && about.get_log_path().ends_with("ledgerly.log"), "About should show the version and the log: {} {}", about.get_version(), about.get_log_path());
     app.global::<SettingsUi>().invoke_connect();
     ensure!(app.global::<SettingsUi>().get_groups().row_count() == 1, "Load groups did not list the group");
     ensure!(app.global::<SettingsUi>().get_dirty(), "a new group should make Save live");

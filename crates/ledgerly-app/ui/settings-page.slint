@@ -38,6 +38,10 @@ export global SettingsUi {
     callback group-toggled(int);
     callback group-account(int, int);
     callback save();
+    // About: the version, and the log file for when something goes wrong.
+    in property <string> version;
+    in property <string> log-path;
+    callback open-log();
 }
 
 // Splitting one transaction with a Splitwise group.
@@ -78,7 +82,7 @@ export component SettingsPage inherits VerticalLayout {
             spacing: 14px;
             Text { text: "Splitwise"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
             Text {
-                text: "Each group you import becomes an account whose balance is what the group says is owed either way. The Register gets a Splitwise button to import them, and right-clicking a transaction splits it with a group. Get an API key under \"Your apps\" on secure.splitwise.com.";
+                text: "Each group you import becomes an account whose balance is what the group says is owed either way. The Register's Import menu brings them in, and right-clicking a transaction splits it with a group. Get an API key under \"Your apps\" on secure.splitwise.com.";
                 font-size: Theme.font-sm;
                 color: Theme.text-muted;
                 wrap: word-wrap;
@@ -225,6 +229,17 @@ export component SettingsPage inherits VerticalLayout {
                     font-size: Theme.font-sm;
                     color: Theme.text-muted;
                     wrap: word-wrap;
+                }
+                Text {
+                    text: "Version " + SettingsUi.version + (SettingsUi.log-path == "" ? "" : " · The log, for when something goes wrong: " + SettingsUi.log-path);
+                    font-size: Theme.font-sm;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    padding-top: 4px;
+                    GhostButton { text: "Open log"; enabled: SettingsUi.log-path != ""; clicked => { SettingsUi.open-log(); } }
                 }
             }
             AboutSlint { }

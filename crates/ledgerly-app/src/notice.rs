@@ -9,6 +9,7 @@ thread_local! {
 }
 
 pub fn show(app: &AppWindow, text: SharedString) {
+    crate::applog::info(&text);
     // Long messages (errors, mostly) need longer to read.
     let secs = (5 + text.chars().count() / 25).min(15) as u64;
     app.set_notice(text);

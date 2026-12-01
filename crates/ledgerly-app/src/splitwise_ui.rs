@@ -4,6 +4,7 @@
 //! headless check able to drive them through a stand-in API.
 
 use crate::AppWindow;
+use crate::applog::logged;
 use crate::controller::{AppState, after_import};
 use crate::register::{money, pretty_date};
 use crate::{ImportLine, ImportUi, SettingsUi, SplitUi};
@@ -300,7 +301,7 @@ pub fn save_key(app: &AppWindow, st: &mut AppState, key: &str) {
             ui.set_key_status(key_status(st).into());
             settings_message(app, "Key saved in the keyring. Load groups to check it.", false);
         }
-        Err(e) => settings_message(app, format!("Could not save the key: {e:#}"), true),
+        Err(e) => settings_message(app, logged(format!("Could not save the key: {e:#}")), true),
     }
 }
 
@@ -308,7 +309,7 @@ pub fn connect(app: &AppWindow, st: &mut AppState) {
     let result = api(st).and_then(|a| a.groups()).and_then(|g| Ok((g, key_owner(st)?)));
     let (groups, owner) = match result {
         Ok(g) => g,
-        Err(e) => return settings_message(app, format!("Could not reach Splitwise: {e:#}"), true),
+        Err(e) => return settings_message(app, logged(format!("Could not reach Splitwise: {e:#}")), true),
     };
     let mut people: Vec<(i64, String)> = Vec::new();
     for (id, name) in groups.iter().flat_map(|g| g.members.iter()) {
@@ -398,14 +399,14 @@ pub fn save(app: &AppWindow, st: &mut AppState) {
             settings_message(
                 app,
                 match n {
-                    0 => "Saved. No group is imported, so the Register has no Splitwise button.".to_string(),
-                    1 => "Saved. The Register's Splitwise button imports 1 group; right-click a transaction to split it.".to_string(),
-                    n => format!("Saved. The Register's Splitwise button imports {n} groups; right-click a transaction to split it."),
+                    0 => "Saved. No group is imported, so the Register's Import menu has no Splitwise entry.".to_string(),
+                    1 => "Saved. Import > Import from Splitwise on the Register brings in 1 group; right-click a transaction to split it.".to_string(),
+                    n => format!("Saved. Import > Import from Splitwise on the Register brings in {n} groups; right-click a transaction to split it."),
                 },
                 false,
             );
         }
-        Err(e) => settings_message(app, format!("Could not save: {e:#}"), true),
+        Err(e) => settings_message(app, logged(format!("Could not save: {e:#}")), true),
     }
 }
 
@@ -458,7 +459,7 @@ pub fn next(app: &AppWindow, st: &mut AppState) -> bool {
         Ok(p) => p,
         Err(e) => {
             ui.set_step(2);
-            ui.set_message(format!("{e:#}").into());
+            ui.set_message(logged(format!("{e:#}")).into());
             ui.set_open(true);
             return true;
         }
@@ -566,7 +567,7 @@ pub fn split_create(app: &AppWindow, st: &mut AppState) {
             after_import(app, st);
             crate::notice::show(&app, message.into());
         }
-        Err(e) => ui.set_message(format!("{e:#}").into()),
+        Err(e) => ui.set_message(logged(format!("{e:#}")).into()),
     }
 }
 
