@@ -923,9 +923,18 @@ pub fn run(dir: &Path) -> Result<()> {
     rep.invoke_group_toggled(1);
     rep.invoke_group_toggled(2);
     let net_now = stat(0);
+    // The total is the latest month's, so the account left out needs a balance then too (on the
+    // first of a month the settle-up can bring Casey to $0).
+    rep.invoke_month_picked(35);
+    let held_now: Vec<slint::SharedString> = rep.get_accounts().iter().filter(|a| a.kind == 0 && a.balance != "$0.00").map(|a| a.name).collect();
     rep.invoke_month_picked(12);
     ensure!(rep.get_selected() == 12 && rep.get_accounts_title().contains("END OF"), "picking a month did not select it");
-    let account = rep.get_accounts().iter().find(|a| a.kind == 0 && a.counted && a.balance != "$0.00").context("no counted account")?.name;
+    let account = rep
+        .get_accounts()
+        .iter()
+        .find(|a| a.kind == 0 && a.counted && a.balance != "$0.00" && held_now.contains(&a.name))
+        .context("no counted account")?
+        .name;
     rep.invoke_account_counted(account.clone(), false);
     ensure!(stat(0) != net_now && rep.get_accounts().iter().any(|a| a.name == account && !a.counted), "leaving {account} out did nothing");
     println!("   left out {account}: {} | {} | render {}", stat(0), rep.get_accounts_title(), ms(shot("36c-left-out.png")?));
