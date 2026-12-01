@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds Ledgerly.app and a disk image holding it (packaging/macos/Ledgerly-<version>.dmg), on a
-# Mac. Needs rsvg-convert (brew install librsvg) for the icon. The version is the first argument,
-# else the one in Cargo.toml.
+# Mac. The app is universal: it runs on Apple Silicon and on Intel Macs. Needs both Rust targets
+# (rustup target add aarch64-apple-darwin x86_64-apple-darwin) and rsvg-convert (brew install
+# librsvg) for the icon. The version is the first argument, else the one in Cargo.toml.
 #
 # Not signed with a Developer ID: macOS blocks the first launch of each download until "Open
 # Anyway" is clicked in System Settings > Privacy & Security.
@@ -9,13 +10,17 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 version=${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)}
-cargo build --release
+cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
 
 out=packaging/macos/build
 app="$out/Ledgerly.app"
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/ledgerly-app target/release/ledgerly "$app/Contents/MacOS/"
+for bin in ledgerly-app ledgerly; do
+    lipo -create -output "$app/Contents/MacOS/$bin" \
+        "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
+done
+lipo -info "$app/Contents/MacOS/ledgerly-app"
 cp LICENSE THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
 
 iconset="$out/ledgerly.iconset"

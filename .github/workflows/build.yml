@@ -95,6 +95,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # A universal app: Apple Silicon and Intel Macs.
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: brew install librsvg
       - run: sh packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
