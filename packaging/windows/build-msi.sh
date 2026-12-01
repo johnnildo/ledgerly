@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Windows installer (packaging/windows/ledgerly-<version>.msi) from this checkout,
 # on Linux. Needs: rustup with the x86_64-pc-windows-gnu target, mingw-w64-gcc, msitools (wixl).
-# The MSI version is <major>.<minor>.<commit count>, so every commit installs as an upgrade.
+# On a release tag (v<version>) the MSI version is the Cargo.toml version, e.g. 0.3.0. Between
+# releases it is <major>.<minor>.<commit count>, so every local build installs as an upgrade.
 #
 # Signing (optional): with LEDGERLY_SIGN_CERT and LEDGERLY_SIGN_KEY set to a PEM certificate and
 # key, the .exe files and the .msi are signed with osslsigncode; LEDGERLY_SIGN_TIMESTAMP may name
@@ -30,8 +31,12 @@ cp THIRD-PARTY-NOTICES.md "$out/"
 cp crates/ledgerly-app/ui/fonts/Inter-OFL.txt "$out/"
 cp crates/ledgerly-app/assets/windows/ledgerly.ico "$out/"
 
-base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*"/\1/p' Cargo.toml | head -n 1)
-version="$base.$(git rev-list --count HEAD)"
+full=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"/\1/p' Cargo.toml | head -n 1)
+if git describe --exact-match --tags --match "v$full" HEAD > /dev/null 2>&1; then
+    version="$full"
+else
+    version="${full%.*}.$(git rev-list --count HEAD)"
+fi
 msi="packaging/windows/ledgerly-$version.msi"
 wixl --arch x64 -D Version="$version" -D SourceDir="$out" -o "$msi" packaging/windows/ledgerly.wxs
 sign "$msi"

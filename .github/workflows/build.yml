@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The installer's version counts the commits.
+          # The installer's version reads the tag (and counts commits between releases).
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -123,6 +123,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A retagged release replaces the old one (and its downloads); the tag stays.
+          gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --title "Ledgerly ${GITHUB_REF_NAME#v}" \
             --notes "The downloads are not code-signed yet: see \"Installing a release\" in the README for opening them on macOS and Windows. Check that a file was built here with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
