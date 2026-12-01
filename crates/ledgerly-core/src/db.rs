@@ -659,6 +659,12 @@ impl Db {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
 
+    /// The account a name refers to (ignoring case, or by an old name), created if new: its name.
+    pub fn add_account(&self, name: &str) -> Result<String> {
+        let id = resolve_account(&self.conn, name)?;
+        Ok(self.conn.query_row("SELECT name FROM accounts WHERE id = ?1", params![id], |r| r.get(0))?)
+    }
+
     fn account_id(&self, name: &str) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT id FROM accounts WHERE name = ?1", params![name.trim()], |r| r.get(0)).optional()?)
     }

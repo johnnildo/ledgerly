@@ -643,6 +643,26 @@ fn wire_accounts(app: &AppWindow, state: &Shared) {
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_add(move |name| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        match new_account(st, &name) {
+            Ok(got) => {
+                after_import(&app, st);
+                app.set_acc_adding(false);
+                app.set_acc_new_name("".into());
+                app.set_acc_message_warning(false);
+                app.set_acc_message(format!("Added \"{got}\". Import a bank file into it, or add transactions on the Register.").into());
+            }
+            Err(text) => {
+                app.set_acc_message_warning(true);
+                app.set_acc_message(text.into());
+            }
+        }
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
     app.on_acc_set_archived(move |id, archived| {
         let Some(app) = weak.upgrade() else { return };
         let mut guard = s.borrow_mut();
@@ -1843,16 +1863,15 @@ fn start_csv(app: &AppWindow, st: &mut AppState, path: PathBuf) {
         .or_else(|| st.db.account_link(&link).ok().flatten());
     let lines = if export.lines.len() == 1 { "1 line".to_string() } else { format!("{} lines", export.lines.len()) };
     ui.set_about(format!("Splitwise export · {} · {lines}", export.members.join(", ")).into());
+    // A new account is named after the others in the group.
+    let me = [st.splitwise.owner_name.clone(), st.splitwise.books_of.as_ref().map(|b| b.1.clone())];
+    let others: Vec<String> = export.members.iter().filter(|m| !me.iter().flatten().any(|n| n == *m)).cloned().collect();
+    let suggestion = if others.is_empty() { export.members.join(" & ") } else { others.join(" & ") };
     st.imports.csv = Some(PendingCsv { path, export, account: account.clone().unwrap_or_default(), link, plan: Default::default() });
     match account {
         Some(_) => show_csv_preview(app, st),
         None => {
-            let accounts: Vec<String> = st.db.accounts().unwrap_or_default().into_iter().filter(|a| !a.archived).map(|a| a.name).collect();
-            ui.set_accounts(ModelRc::new(VecModel::from(accounts.iter().map(|a| slint::SharedString::from(a.as_str())).collect::<Vec<_>>())));
-            ui.set_account_index(0);
-            st.imports.accounts = accounts;
-            ui.set_step(0);
-            ui.set_open(true);
+            ask_account(app, st, suggestion);
         }
     }
 }
@@ -1990,18 +2009,59 @@ fn next_import(app: &AppWindow, st: &mut AppState) {
     };
     ui.set_about(statement_about(&statement).into());
     let link = st.db.account_link(&statement.acctid).ok().flatten();
+    let suggestion = suggested_name(&statement);
     st.imports.current = Some(PendingImport { path, statement, account: link.clone().unwrap_or_default(), new: Vec::new(), adopted: 0 });
     match link {
         Some(_) => show_import_preview(app, st),
         None => {
-            let accounts: Vec<String> = st.db.accounts().unwrap_or_default().into_iter().filter(|a| !a.archived).map(|a| a.name).collect();
-            ui.set_accounts(ModelRc::new(VecModel::from(accounts.iter().map(|a| slint::SharedString::from(a.as_str())).collect::<Vec<_>>())));
-            ui.set_account_index(0);
-            st.imports.accounts = accounts;
-            ui.set_step(0);
-            ui.set_open(true);
+            ask_account(app, st, suggestion);
         }
     }
+}
+
+/// Adds an account, from the Accounts page or an import: its name, or what to tell the user.
+fn new_account(st: &AppState, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Name the new account first.".into());
+    }
+    let same = |a: &str| a.to_lowercase() == name.to_lowercase();
+    let existed = st.db.accounts().unwrap_or_default().iter().any(|a| same(&a.name));
+    match st.db.add_account(name) {
+        // The name is taken, or is an account's old name.
+        Ok(got) if existed || !same(&got) => Err(format!("There is already an account called \"{got}\".")),
+        Ok(got) => Ok(got),
+        Err(e) => Err(logged(format!("{e:#}"))),
+    }
+}
+
+/// Step 0: which account the file is for. "New account" comes first, with a name to start from.
+fn ask_account(app: &AppWindow, st: &mut AppState, suggestion: String) {
+    let ui = app.global::<ImportUi>();
+    let accounts: Vec<String> = st.db.accounts().unwrap_or_default().into_iter().filter(|a| !a.archived).map(|a| a.name).collect();
+    let mut choices = vec![slint::SharedString::from("New account")];
+    choices.extend(accounts.iter().map(|a| slint::SharedString::from(a.as_str())));
+    ui.set_accounts(ModelRc::new(VecModel::from(choices)));
+    ui.set_account_index(0);
+    ui.set_new_name(suggestion.into());
+    st.imports.accounts = accounts;
+    ui.set_step(0);
+    ui.set_open(true);
+}
+
+/// A name for a new account from what the bank file says: "Chequing …6789".
+fn suggested_name(s: &ledgerly_core::import::ofx::Statement) -> String {
+    let digits: String = s.acctid.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let tail = &digits[digits.len().saturating_sub(4)..];
+    let kind = match s.kind.to_uppercase().as_str() {
+        "CHECKING" => "Chequing",
+        "SAVINGS" => "Savings",
+        "CREDITCARD" => "Credit card",
+        "CREDITLINE" => "Line of credit",
+        "MONEYMRKT" => "Money market",
+        _ => "Bank account",
+    };
+    if tail.is_empty() { kind.to_string() } else { format!("{kind} …{tail}") }
 }
 
 fn show_import_preview(app: &AppWindow, st: &mut AppState) {
@@ -2076,7 +2136,22 @@ fn wire_imports(app: &AppWindow, state: &Shared) {
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
         let ui = app.global::<ImportUi>();
-        let Some(account) = st.imports.accounts.get(ui.get_account_index().max(0) as usize).cloned() else { return };
+        // 0 is "New account", named in the field beside it.
+        let account = match ui.get_account_index().max(0) as usize {
+            0 => match new_account(st, &ui.get_new_name()) {
+                Ok(name) => name,
+                Err(text) => {
+                    // Taken: the list has it.
+                    ui.set_message(text.into());
+                    return;
+                }
+            },
+            i => match st.imports.accounts.get(i - 1) {
+                Some(a) => a.clone(),
+                None => return,
+            },
+        };
+        ui.set_message("".into());
         if let Some(csv) = st.imports.csv.as_mut() {
             csv.account = account.clone();
             let link = csv.link.clone();
