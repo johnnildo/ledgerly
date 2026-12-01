@@ -21,6 +21,8 @@ mod parts_ui;
 mod picker;
 mod register;
 mod reports_ui;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod platform;
 mod single;
 mod splitwise_ui;
@@ -77,6 +79,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     slint::set_xdg_app_id("ledgerly")?;
     let (app, state) = controller::build(&paths::database()?, &paths::attachments_dir()?)?;
     single::listen(&app);
+    // macOS sends files opened from the Finder as an Apple Event rather than arguments.
+    #[cfg(target_os = "macos")]
+    macos_open::listen(&app);
     if !files.is_empty() {
         app.set_page(0);
         controller::open_import_files(&app, &mut state.borrow_mut(), files);
