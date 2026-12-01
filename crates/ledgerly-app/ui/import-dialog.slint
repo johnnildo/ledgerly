@@ -1,6 +1,6 @@
 import { ComboBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Divider, GhostButton, Icon, IconButton, PrimaryButton } from "widgets.slint";
+import { Banner, Divider, GhostButton, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
 
 export struct ImportLine {
     date: string,
@@ -21,7 +21,9 @@ export global ImportUi {
     // What the file says about itself: the bank account, its type, the dates it covers.
     in property <string> about;
     in property <[string]> accounts;
+    // Index into accounts; 0 is "New account", called new-name.
     in-out property <int> account-index;
+    in-out property <string> new-name;
     in property <string> summary;
     in property <string> balance-check;
     in property <bool> balance-ok;
@@ -73,18 +75,24 @@ export component ImportDialog inherits Rectangle {
             IconButton { icon: Icons.close; clicked => { ImportUi.skip(); } }
         }
 
-        if ImportUi.message != "": Banner { text: ImportUi.message; warning: ImportUi.step == 2; }
+        // A file that cannot be read, or an account name that cannot be used.
+        if ImportUi.message != "": Banner { text: ImportUi.message; warning: ImportUi.step != 1; }
 
         // ---- The account, asked the first time a bank account is seen ----
         if ImportUi.step == 0: VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Ledgerly has not seen this bank account or Splitwise group before. Pick the account its transactions belong to; it will be remembered for the next files.";
+                text: "Ledgerly has not seen this bank account or Splitwise group before. Pick the account its transactions belong to, or name a new one; it will be remembered for the next files.";
                 font-size: Theme.font-md;
                 color: Theme.text;
                 wrap: word-wrap;
             }
-            ComboBox { model: ImportUi.accounts; current-index <=> ImportUi.account-index; }
+            Text { text: "ASSOCIATE WITH ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            HorizontalLayout {
+                spacing: 10px;
+                ComboBox { width: 240px; model: ImportUi.accounts; current-index <=> ImportUi.account-index; }
+                if ImportUi.account-index == 0: InputField { horizontal-stretch: 1; text <=> ImportUi.new-name; placeholder: "Account name, like Chequing or Visa"; }
+            }
         }
         if ImportUi.step == 0: Rectangle { vertical-stretch: 1; }
 

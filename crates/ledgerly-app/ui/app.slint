@@ -288,6 +288,10 @@ export component AppWindow inherits Window {
     in property <bool> acc-message-warning;
     callback acc-refresh();
     callback acc-set-archived(int, bool);
+    // New account: the name field under the title, and adding it.
+    in-out property <bool> acc-adding;
+    in-out property <string> acc-new-name;
+    callback acc-add(string);
 
     // Categories
     in property <[CatRow]> cat-rows;
@@ -948,10 +952,23 @@ export component AppWindow inherits Window {
                 padding: Theme.page-padding;
                 spacing: 20px;
 
-                VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "Accounts"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-                    Text { text: root.acc-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Accounts"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                        Text { text: root.acc-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "New account";
+                            icon: Icons.plus;
+                            enabled: !root.acc-adding;
+                            clicked => { root.acc-adding = true; }
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -963,6 +980,27 @@ export component AppWindow inherits Window {
                         value: root.acc-net;
                         value-color: root.acc-net-positive ? Theme.positive : Theme.negative;
                         note: "assets minus debts";
+                    }
+                }
+
+                if root.acc-adding: Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        padding-left: 20px;
+                        spacing: 8px;
+                        Text { text: "NEW ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            InputField {
+                                horizontal-stretch: 1;
+                                text <=> root.acc-new-name;
+                                placeholder: "Account name, like Chequing or Visa";
+                                accepted(t) => { root.acc-add(t); }
+                                init => { self.focus-input(); }
+                            }
+                            PrimaryButton { text: "Add"; clicked => { root.acc-add(root.acc-new-name); } }
+                            GhostButton { text: "Cancel"; height: 36px; clicked => { root.acc-adding = false; root.acc-new-name = ""; } }
+                        }
                     }
                 }
 

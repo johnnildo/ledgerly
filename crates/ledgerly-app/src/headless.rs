@@ -87,6 +87,10 @@ fn dropdown_has(state: &Shared, name: &str) -> bool {
     state.borrow().picker.contains(name)
 }
 
+fn open_names(state: &crate::controller::Shared) -> Result<Vec<String>> {
+    Ok(state.borrow().db.accounts()?.into_iter().filter(|a| !a.archived).map(|a| a.name).collect())
+}
+
 pub fn run(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let work = std::env::temp_dir().join(format!("ledgerly-headless-{}", std::process::id()));
@@ -194,6 +198,11 @@ pub fn run(dir: &Path) -> Result<()> {
     let before_rows = state.borrow().register.transactions().count();
     crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone(), broken.clone()]);
     ensure!(imp.get_open() && imp.get_step() == 0, "an unknown bank account should ask for the account (step {})", imp.get_step());
+    ensure!(imp.get_account_index() == 0 && imp.get_accounts().row_data(0).as_deref() == Some("New account"), "New account should come first");
+    ensure!(imp.get_new_name() == "Chequing …0001", "suggested {:?}", imp.get_new_name());
+    imp.set_new_name("sam".into());
+    imp.invoke_account_chosen();
+    ensure!(imp.get_step() == 0 && imp.get_message().contains("Sam"), "a taken name should be refused: {}", imp.get_message());
     println!("35 import, unknown account: {} | {} | render {}", imp.get_file_name(), imp.get_about(), ms(shot("35-import-account.png")?));
     let target = imp.get_accounts().iter().position(|a| a == "Sam").context("no Sam account to import into")?;
     imp.set_account_index(target as i32);
@@ -730,6 +739,20 @@ pub fn run(dir: &Path) -> Result<()> {
     println!("17 unarchive: {}", app.get_acc_message());
     app.set_acc_show_archived(false);
     app.invoke_acc_refresh();
+
+    // New account: a name is needed, a taken one is refused, a new one is listed.
+    app.set_acc_adding(true);
+    app.invoke_acc_add("  ".into());
+    ensure!(app.get_acc_message_warning() && app.get_acc_adding(), "an empty name should be refused: {}", app.get_acc_message());
+    let taken = open_names(&state)?.into_iter().next().context("no account")?;
+    app.invoke_acc_add(taken.to_uppercase().into());
+    ensure!(app.get_acc_message_warning() && app.get_acc_message().contains(&taken), "{taken} in capitals should be taken: {}", app.get_acc_message());
+    app.set_acc_new_name("Headless Savings".into());
+    println!("17b new account: render {}", ms(shot("17b-new-account.png")?));
+    app.invoke_acc_add("Headless Savings".into());
+    ensure!(!app.get_acc_adding() && !app.get_acc_message_warning(), "adding failed: {}", app.get_acc_message());
+    ensure!(app.get_acc_rows().iter().any(|r| r.name == "Headless Savings"), "the new account is not listed");
+    println!("   {}", app.get_acc_message());
 
     // Sorting: by name A to Z, then by balance biggest first.
     let first_account = |app: &AppWindow| app.get_acc_rows().iter().find(|r| !r.is_group).map(|r| r.name.to_string()).unwrap_or_default();
