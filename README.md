@@ -65,9 +65,10 @@ adds a Start menu shortcut and opens `.ofx`, `.qfx` and `.qbo` files in Ledgerly
 certificate and key (and optionally `LEDGERLY_SIGN_TIMESTAMP` to a timestamp server); signing uses
 `osslsigncode`.
 
-On a Mac, `packaging/macos/build-app.sh` builds `Ledgerly.app` and a `.dmg` holding it (it needs
-`rsvg-convert`, from `brew install librsvg`, for the icon). The Splitwise key goes to the login
-Keychain.
+On a Mac, `packaging/macos/build-app.sh` builds `Ledgerly.app` and a `.dmg` holding it, universal
+for Apple Silicon and Intel Macs (it needs both Rust targets, from `rustup target add
+aarch64-apple-darwin x86_64-apple-darwin`, and `rsvg-convert`, from `brew install librsvg`, for the
+icon). The Splitwise key goes to the login Keychain.
 
 On Arch Linux, `packaging/arch/PKGBUILD` builds a package from the checkout:
 
@@ -84,9 +85,11 @@ Each [release](https://github.com/johnnildo/ledgerly/releases) has a Linux archi
 installer and a macOS disk image, built by GitHub Actions from the tagged commit. They are not
 code-signed yet, so the first launch needs one extra step:
 
-- **macOS**: open the `.dmg` and drag Ledgerly to Applications. The first time it is opened,
+- **macOS** (11 or later, Apple Silicon or Intel): open the `.dmg` and drag Ledgerly to
+  Applications. The first time it is opened,
   macOS refuses; open System Settings > Privacy & Security and click **Open Anyway** next to
-  Ledgerly. Each new download asks once again.
+  Ledgerly. Each new download asks once again. If it will not start, the log is in
+  `~/Library/Logs/Ledgerly` (Settings > About opens it).
 - **Windows**: SmartScreen may say it protected your PC; click **More info**, then **Run anyway**.
 - **Linux**: unpack the archive and run `ledgerly-app`.
 
