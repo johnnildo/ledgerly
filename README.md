@@ -85,8 +85,8 @@ Each [release](https://github.com/johnnildo/ledgerly/releases) has a Linux archi
 installer and a macOS disk image, built by GitHub Actions from the tagged commit. They are not
 code-signed yet, so the first launch needs one extra step:
 
-- **macOS** (11 or later, Apple Silicon or Intel): open the `.dmg` and drag Ledgerly to
-  Applications. The first time it is opened,
+- **macOS** (11 or later, Apple Silicon or Intel): open the `.dmg` and drag Ledgerly onto the
+  Applications folder beside it, then open it from Applications. The first time it is opened,
   macOS refuses; open System Settings > Privacy & Security and click **Open Anyway** next to
   Ledgerly. Each new download asks once again. If it will not start, the log is in
   `~/Library/Logs/Ledgerly` (Settings > About opens it).
