@@ -1,9 +1,10 @@
 name: Build
 
 # Every push and pull request: tests and the headless check on Linux, Windows and macOS, with the
-# check's screenshots kept as an artifact. A tag such as v0.3.0 also builds the downloads (Linux
-# archive, Windows installer, macOS disk image) and publishes them as a GitHub Release, with a
-# build-provenance attestation. Nothing is code-signed yet; the README says how to open them.
+# check's screenshots kept as an artifact. Pushes to main and tags also build the downloads (Linux
+# archive, Windows installer, macOS disk image), kept as the run's artifacts to try out. A tag such
+# as v0.3.0 then publishes them as a GitHub Release, with a build-provenance attestation. Nothing
+# is code-signed yet; the README says how to open them.
 
 on:
   push:
@@ -45,7 +46,7 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request'
     needs: check
     runs-on: ubuntu-latest
     steps:
@@ -53,10 +54,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $v"; exit 1; }
       - run: cargo build --release
       - name: Archive
         run: |
-          d="ledgerly-${GITHUB_REF_NAME#v}-linux-x86_64"
+          d="ledgerly-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)-linux-x86_64"
           mkdir "$d"
           cp target/release/ledgerly-app target/release/ledgerly "$d/"
           cp crates/ledgerly-app/assets/ledgerly.desktop crates/ledgerly-app/assets/ledgerly.svg \
@@ -69,7 +75,7 @@ jobs:
           path: ledgerly-*.tar.gz
 
   windows:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request'
     needs: check
     runs-on: ubuntu-latest
     steps:
@@ -89,7 +95,7 @@ jobs:
           path: packaging/windows/ledgerly-*.msi
 
   macos:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request'
     needs: check
     runs-on: macos-latest
     steps:
@@ -100,13 +106,14 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: brew install librsvg
-      - run: sh packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}"
+      - run: sh packaging/macos/build-app.sh
       - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: packaging/macos/Ledgerly-*.dmg
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
