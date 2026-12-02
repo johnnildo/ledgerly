@@ -31,6 +31,10 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/ledgerly.icns"
 
+# Info.plist. The document types make the Finder offer Ledgerly for bank files (.ofx, .qfx, .qbo)
+# and open them in it on a double-click, as on Linux and Windows; the files then arrive as an
+# Apple Event (crates/ledgerly-app/src/macos_open.rs). macOS has no type for these files, so the
+# app imports one for each; a finance app that declares its own takes precedence.
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -47,11 +51,59 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.finance</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Bank statement</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Default</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.ofx.ofx</string>
+                <string>com.intuit.qfx</string>
+                <string>com.intuit.qbo</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.ofx.ofx</string>
+            <key>UTTypeDescription</key><string>OFX bank statement</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>ofx</string></array>
+                <key>public.mime-type</key><array><string>application/x-ofx</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.intuit.qfx</string>
+            <key>UTTypeDescription</key><string>Quicken bank statement</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>qfx</string></array>
+                <key>public.mime-type</key><array><string>application/vnd.intu.qfx</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.intuit.qbo</string>
+            <key>UTTypeDescription</key><string>QuickBooks bank statement</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>qbo</string></array>
+                <key>public.mime-type</key><array><string>application/vnd.intu.qbo</string></array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF
 
 # An ad-hoc signature: Apple Silicon runs nothing unsigned, and the bundle changed after linking.
+plutil -lint "$app/Contents/Info.plist"
 codesign --force --deep --sign - "$app"
 
 # The disk image holds the app and a shortcut to Applications to drag it onto.

@@ -68,7 +68,8 @@ certificate and key (and optionally `LEDGERLY_SIGN_TIMESTAMP` to a timestamp ser
 On a Mac, `packaging/macos/build-app.sh` builds `Ledgerly.app` and a `.dmg` holding it, universal
 for Apple Silicon and Intel Macs (it needs both Rust targets, from `rustup target add
 aarch64-apple-darwin x86_64-apple-darwin`, and `rsvg-convert`, from `brew install librsvg`, for the
-icon). The Splitwise key goes to the login Keychain.
+icon). The app opens `.ofx`, `.qfx` and `.qbo` files double-clicked in the Finder. The Splitwise key
+goes to the login Keychain.
 
 On Arch Linux, `packaging/arch/PKGBUILD` builds a package from the checkout:
 
