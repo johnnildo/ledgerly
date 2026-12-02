@@ -608,8 +608,11 @@ pub fn run(dir: &Path) -> Result<()> {
     println!("   parents: {groups:?}");
     app.invoke_cat_select(0);
     ensure!(app.get_cat_selected() == -1, "a parent header must not be selectable");
+    // Clicking a row opens Edit category with its name.
     app.invoke_cat_select(1);
-    println!("   selecting row 2 puts {:?} in the rename field", app.get_cat_edit_name());
+    app.set_cat_dialog_open(true);
+    ensure!(!app.get_cat_edit_name().is_empty(), "Edit category should start with the name");
+    println!("   row 2 opens Edit category with {:?} | render {}", app.get_cat_edit_name(), ms(shot("07b-edit-category.png")?));
 
     // Rename onto an existing name: asks first, merges on confirm.
     let pair = [
@@ -629,7 +632,8 @@ pub fn run(dir: &Path) -> Result<()> {
         ensure!(after_n == from_n + into_n, "merge moved {} of {}", after_n - into_n, from_n);
         ensure!(category(&state, from_name).is_none(), "merged category still listed");
         ensure!(!dropdown_has(&state, from_name), "merged category still in the dropdown");
-        println!("   merged: {into_name} {into_n} -> {after_n} transactions | {}", app.get_cat_message());
+        ensure!(!app.get_cat_dialog_open(), "the dialog should close after merging");
+        println!("   merged: {into_name} {into_n} -> {after_n} transactions | {}", app.get_notice());
         let aliases = state.borrow().db.category_aliases(into)?;
         println!("   old names of {into_name}: {aliases:?}");
     } else {
@@ -640,7 +644,7 @@ pub fn run(dir: &Path) -> Result<()> {
     let (groceries, _, _) = category(&state, "Food:Groceries").context("Food:Groceries missing")?;
     app.invoke_cat_rename(groceries as i32, "Food:Groceries & Household".into());
     ensure!(dropdown_has(&state, "Food:Groceries & Household") && !dropdown_has(&state, "Food:Groceries"), "dropdown not renamed");
-    println!("09 rename: {}", app.get_cat_message());
+    println!("09 rename: {}", app.get_notice());
 
     // Archive: gone from the dropdown, transactions keep it. Uses the busiest active category
     // other than Transfer, so the check does not depend on which categories are archived today.
@@ -657,7 +661,7 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_cat_set_archived(target as i32, true);
     ensure!(!dropdown_has(&state, &target_name), "archived category still in the dropdown");
     ensure!(category(&state, &target_name) == Some((target, target_n, true)));
-    println!("10 archive: {}", app.get_cat_message());
+    println!("10 archive: {}", app.get_notice());
     ensure!(app.get_cat_rows().iter().all(|r| r.id as i64 != target), "archived row shown while 'Show archived' is off");
     app.set_cat_show_archived(true);
     app.invoke_cat_refresh();
@@ -680,20 +684,35 @@ pub fn run(dir: &Path) -> Result<()> {
     app.set_page(1);
     app.invoke_cat_set_archived(target as i32, false);
     ensure!(dropdown_has(&state, &target_name));
-    println!("12 unarchive: {}", app.get_cat_message());
+    println!("12 unarchive: {}", app.get_notice());
 
+    // New category: the dialog closes when it is added, and stays open over a taken name.
+    app.invoke_cat_select(-1);
+    app.set_cat_dialog_open(true);
+    app.set_cat_edit_name("Housing:Parking".into());
+    println!("13 new category dialog | render {}", ms(shot("13-new-category.png")?));
     app.invoke_cat_add("Housing:Parking".into());
-    ensure!(dropdown_has(&state, "Housing:Parking"));
+    ensure!(dropdown_has(&state, "Housing:Parking") && !app.get_cat_dialog_open(), "added, the dialog should close: {}", app.get_cat_message());
+    println!("   {}", app.get_notice());
+    app.set_cat_dialog_open(true);
     app.invoke_cat_add("housing:parking".into());
-    println!("13 add: duplicate refused with {:?}", app.get_cat_message());
+    ensure!(app.get_cat_dialog_open() && !app.get_cat_message().is_empty(), "a taken name should be refused in the dialog");
+    println!("   duplicate refused with {:?} | render {}", app.get_cat_message(), ms(shot("13a-category-taken.png")?));
+    app.set_cat_dialog_open(false);
     // Delete a category: confirmation first, then its transactions are uncategorised.
     app.invoke_cat_add("Testing:Delete me".into());
     let doomed = state.borrow().db.categories()?.into_iter().find(|c| c.name == "Testing:Delete me").context("added category missing")?.id;
+    app.invoke_cat_filter_changed("".into());
+    let doomed_row = state.borrow().categories.row_of(doomed).context("added category not listed")?;
+    app.invoke_cat_select(doomed_row as i32);
+    app.set_cat_dialog_open(true);
     app.invoke_cat_delete_start(doomed as i32);
     ensure!(app.get_cat_delete_pending() && app.get_cat_message().starts_with("Delete"), "delete should ask first: {}", app.get_cat_message());
+    println!("   delete question | render {}", ms(shot("13c-delete-category.png")?));
     app.invoke_cat_delete_confirm();
     ensure!(!app.get_cat_delete_pending() && !dropdown_has(&state, "Testing:Delete me"), "the category was not deleted: {}", app.get_cat_message());
-    println!("13b delete: {}", app.get_cat_message());
+    ensure!(!app.get_cat_dialog_open(), "the dialog should close after deleting");
+    println!("13b delete: {}", app.get_notice());
 
     // Accounts page: balances, archive / unarchive, totals.
     app.set_page(2);
@@ -715,8 +734,7 @@ pub fn run(dir: &Path) -> Result<()> {
     let before_refusal = state.borrow().accounts.totals();
     app.invoke_acc_set_archived(busy.id as i32, true);
     ensure!(state.borrow().accounts.totals() == before_refusal, "an account with a balance was archived");
-    ensure!(app.get_acc_message_warning(), "refusal not shown as a warning");
-    println!("16 archive {:?} refused: {} | render {}", busy.name, app.get_acc_message(), ms(shot("16-archive-refused.png")?));
+    println!("16 archive {:?} refused: {} | render {}", busy.name, app.get_notice(), ms(shot("16-archive-refused.png")?));
     // Every account at 0.00 may already be archived: reopen one first.
     if open(true).is_err() {
         let parked = state.borrow().db.accounts()?.into_iter().find(|a| a.archived && a.balance_cents == 0 && a.tx_count > 0).context("no account at 0.00")?;
@@ -730,29 +748,43 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(net_after.assets + net_after.debts == net_before.assets + net_before.debts, "archiving at $0.00 changed the totals");
     ensure!(app.get_acc_rows().iter().all(|r| r.id as i64 != stale.id || r.is_group), "archived account still listed");
     ensure!(state.borrow().register.model_len() > 0 && state.borrow().db.all_transactions()?.iter().any(|t| t.account == stale.name), "archived account lost its transactions");
-    println!("   archive {:?} at $0.00: {} | net {}", stale.name, app.get_acc_message(), app.get_acc_net());
+    println!("   archive {:?} at $0.00: {} | net {}", stale.name, app.get_notice(), app.get_acc_net());
     app.set_acc_show_archived(true);
     app.invoke_acc_refresh();
     println!("   show archived: render {}", ms(shot("16-accounts-archived.png")?));
     app.invoke_acc_set_archived(stale.id as i32, false);
     ensure!(state.borrow().accounts.totals() == net_before, "unarchiving did not restore the totals");
-    println!("17 unarchive: {}", app.get_acc_message());
+    println!("17 unarchive: {}", app.get_notice());
     app.set_acc_show_archived(false);
     app.invoke_acc_refresh();
 
     // New account: a name is needed, a taken one is refused, a new one is listed.
-    app.set_acc_adding(true);
+    app.set_acc_dialog_id(-1);
+    app.set_acc_dialog_open(true);
     app.invoke_acc_add("  ".into());
-    ensure!(app.get_acc_message_warning() && app.get_acc_adding(), "an empty name should be refused: {}", app.get_acc_message());
+    ensure!(app.get_acc_dialog_open() && !app.get_acc_dialog_message().is_empty(), "an empty name should be refused");
     let taken = open_names(&state)?.into_iter().next().context("no account")?;
     app.invoke_acc_add(taken.to_uppercase().into());
-    ensure!(app.get_acc_message_warning() && app.get_acc_message().contains(&taken), "{taken} in capitals should be taken: {}", app.get_acc_message());
-    app.set_acc_new_name("Headless Savings".into());
+    ensure!(app.get_acc_dialog_message().contains(&taken), "{taken} in capitals should be taken: {}", app.get_acc_dialog_message());
+    app.set_acc_edit_name("Headless Savings".into());
     println!("17b new account: render {}", ms(shot("17b-new-account.png")?));
     app.invoke_acc_add("Headless Savings".into());
-    ensure!(!app.get_acc_adding() && !app.get_acc_message_warning(), "adding failed: {}", app.get_acc_message());
+    ensure!(!app.get_acc_dialog_open(), "adding failed: {}", app.get_acc_dialog_message());
     ensure!(app.get_acc_rows().iter().any(|r| r.name == "Headless Savings"), "the new account is not listed");
-    println!("   {}", app.get_acc_message());
+    println!("   {}", app.get_notice());
+    // Clicking it opens Edit account; renaming onto another account asks before merging.
+    let savings = app.get_acc_rows().iter().find(|r| r.name == "Headless Savings").context("no row")?.id;
+    app.invoke_acc_edit(savings);
+    ensure!(app.get_acc_dialog_open() && app.get_acc_edit_name() == "Headless Savings", "Edit account did not open with the name");
+    app.invoke_acc_rename(savings, "Headless Reserve".into());
+    ensure!(!app.get_acc_dialog_open() && app.get_acc_rows().iter().any(|r| r.name == "Headless Reserve"), "rename failed: {}", app.get_acc_dialog_message());
+    println!("   {}", app.get_notice());
+    app.invoke_acc_edit(savings);
+    app.invoke_acc_rename(savings, taken.clone().into());
+    ensure!(app.get_acc_merge_pending() && app.get_acc_dialog_open(), "renaming onto {taken} should ask first");
+    println!("   merge question: {} | render {}", app.get_acc_dialog_message(), ms(shot("17c-account-merge.png")?));
+    app.invoke_acc_dialog_close();
+    ensure!(app.get_acc_rows().iter().any(|r| r.name == "Headless Reserve"), "cancel should leave it alone");
 
     // Sorting: by name A to Z, then by balance biggest first.
     let first_account = |app: &AppWindow| app.get_acc_rows().iter().find(|r| !r.is_group).map(|r| r.name.to_string()).unwrap_or_default();
@@ -853,12 +885,16 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(state.borrow().db.categories()?.iter().any(|c| c.id == i64::from(id) && c.name == "Food:Restaurants"), "could not drag it back");
 
     // Groups and categories added and renamed on the page.
-    ui.invoke_add_group("Pets".into());
-    ensure!(rows_now().iter().any(|r| r.is_group && r.name == "Pets" && r.removable), "new group not shown: {}", ui.get_message());
-    ui.invoke_add_category_start("Pets".into());
-    ensure!(rows_now().iter().any(|r| r.input && r.group == "Pets"), "no field for the new category");
-    println!("30 new group + category field | render {}", ms(shot("30-budget-new-group.png")?));
-    ui.invoke_add_category("Pets".into(), "Vet".into());
+    ui.invoke_new_category("".into());
+    ensure!(app.get_cat_dialog_open() && app.get_cat_edit_name().is_empty(), "New category should open empty");
+    app.invoke_cat_add("Pets:Food".into());
+    ensure!(rows_now().iter().any(|r| r.is_group && r.name == "Pets"), "a category in a new group should show the group: {}", app.get_cat_message());
+    ui.invoke_new_category("Pets".into());
+    ensure!(app.get_cat_dialog_open() && app.get_cat_edit_name() == "Pets:", "+ on a group should fill it in: {:?}", app.get_cat_edit_name());
+    app.set_cat_edit_name("Pets:Vet".into());
+    println!("30 new category in a group | render {}", ms(shot("30-budget-new-category.png")?));
+    app.invoke_cat_add("Pets:Vet".into());
+    ensure!(!app.get_cat_dialog_open(), "the dialog should close: {}", app.get_cat_message());
     let vet = rows_now().into_iter().find(|r| !r.is_group && r.name == "Vet" && r.group == "Pets").context("Vet not added")?;
     ui.invoke_rename_group_start("Pets".into());
     ensure!(rows_now().iter().any(|r| r.renaming), "group rename field not shown");
@@ -868,7 +904,9 @@ pub fn run(dir: &Path) -> Result<()> {
     ui.invoke_rename_category("Vet bills".into());
     ensure!(state.borrow().db.categories()?.iter().any(|c| c.name == "Animals:Vet bills"), "category rename failed: {}", ui.get_message());
     ui.set_detail_open(false);
-    ui.invoke_add_group("Empty one".into());
+    state.borrow().db.add_group("Empty one")?;
+    app.invoke_page_shown(4);
+    ensure!(rows_now().iter().any(|r| r.is_group && r.name == "Empty one" && r.removable), "an empty group should be removable");
     ui.invoke_remove_group("Empty one".into());
     ensure!(rows_now().iter().all(|r| r.name != "Empty one"), "empty group not removed");
     println!("   {} | render {}", ui.get_message(), ms(shot("31-budget-ordered.png")?));

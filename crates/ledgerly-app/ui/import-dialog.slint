@@ -91,7 +91,7 @@ export component ImportDialog inherits Rectangle {
             HorizontalLayout {
                 spacing: 10px;
                 ComboBox { width: 240px; model: ImportUi.accounts; current-index <=> ImportUi.account-index; }
-                if ImportUi.account-index == 0: InputField { horizontal-stretch: 1; text <=> ImportUi.new-name; placeholder: "Account name, like Chequing or Visa"; }
+                if ImportUi.account-index == 0: InputField { horizontal-stretch: 1; text <=> ImportUi.new-name; placeholder: "Chequing or Visa"; }
             }
         }
         if ImportUi.step == 0: Rectangle { vertical-stretch: 1; }
