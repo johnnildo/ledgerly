@@ -36,6 +36,8 @@ export struct TxRow {
     split: bool,
     // 1: added in Ledgerly, not seen at the bank yet; 2: changed by hand after it came in.
     origin: int,
+    // Picked with Ctrl or Shift, for acting on several rows at once.
+    marked: bool,
 }
 
 // One line of the Split dialog; the amount has no sign.
@@ -155,6 +157,19 @@ export component AppWindow inherits Window {
     in-out property <length> ctx-x;
     in-out property <length> ctx-y;
     callback split-start(int);
+    // Several rows picked with Ctrl+click, Shift+click or Ctrl+A: how many, and their total.
+    in property <int> mark-count;
+    in property <string> mark-total;
+    in property <bool> mark-positive;
+    // A click on a row, with Ctrl or Shift held: Rust selects the row or picks rows.
+    callback row-clicked(int, bool, bool);
+    callback mark-all();
+    callback marks-clear();
+    callback marked-split-start();
+    callback marked-delete-start();
+    callback marked-category-picked(string);
+    // The category picker is open for the picked rows rather than the selected one.
+    in-out property <bool> picker-marked;
     // Deleting a register row: the confirmation and what it says.
     in-out property <bool> del-open;
     in property <string> del-title;
@@ -719,6 +734,14 @@ export component AppWindow inherits Window {
                                   root.att-paste();
                                   return accept;
                               }
+                              if event.modifiers.control && (event.text == "a" || event.text == "A") {
+                                  root.mark-all();
+                                  return accept;
+                              }
+                              if event.text == Key.Escape && root.mark-count > 0 {
+                                  root.marks-clear();
+                                  return accept;
+                              }
                               reject
                           }
                           reg-list := ListView {
@@ -733,12 +756,15 @@ export component AppWindow inherits Window {
                                 property <bool> origin-hover: row.origin != 0 && touch.has-hover
                                     && touch.mouse-x >= self.icon-x - 4px && touch.mouse-x <= self.icon-x + 17px
                                     && touch.mouse-y >= self.icon-y - 4px && touch.mouse-y <= self.icon-y + 17px;
+                                // The modifiers held when the button went down, for the click.
+                                property <bool> with-ctrl;
+                                property <bool> with-shift;
                                 height: Theme.row-height;
-                                background: i == root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+                                background: (root.mark-count > 0 ? row.marked : i == root.selected) ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
 
                                 touch := TouchArea {
                                     clicked => {
-                                        root.selected = i;
+                                        root.row-clicked(i, with-ctrl, with-shift);
                                         reg-keys.focus();
                                     }
                                     double-clicked => {
@@ -746,8 +772,15 @@ export component AppWindow inherits Window {
                                         root.edit-start(i);
                                     }
                                     pointer-event(e) => {
+                                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                            with-ctrl = e.modifiers.control || e.modifiers.meta;
+                                            with-shift = e.modifiers.shift;
+                                        }
                                         if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                            root.selected = i;
+                                            // On a picked row the menu acts on all the picked rows.
+                                            if !(row.marked && root.mark-count >= 2) {
+                                                root.row-clicked(i, false, false);
+                                            }
                                             root.ctx-x = self.absolute-position.x + self.mouse-x;
                                             root.ctx-y = self.absolute-position.y + self.mouse-y;
                                             root.ctx-open = true;
@@ -823,10 +856,14 @@ export component AppWindow inherits Window {
                                         cell-touch := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
-                                                root.selected = i;
-                                                if row.split {
-                                                    root.parts-start(i);
-                                                    return;
+                                                // On a picked row the category goes to all the picked rows.
+                                                root.picker-marked = row.marked && root.mark-count >= 2;
+                                                if !root.picker-marked {
+                                                    root.row-clicked(i, false, false);
+                                                    if row.split {
+                                                        root.parts-start(i);
+                                                        return;
+                                                    }
                                                 }
                                                 root.picker-x = cell.absolute-position.x;
                                                 root.picker-cell-top = cell.absolute-position.y + (cell.height - chip.height) / 2;
@@ -940,7 +977,65 @@ export component AppWindow inherits Window {
                             }
                           }
                         }
-                        if root.selected >= 0 && !root.att-open: Rectangle {
+                        if root.mark-count >= 2 && !root.att-open: Rectangle {
+                            height: 48px;
+                            background: Theme.accent-soft;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 14px;
+                                spacing: 8px;
+                                alignment: stretch;
+                                Text {
+                                    text: root.mark-count + " selected";
+                                    font-size: Theme.font-md;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "·  Total " + root.mark-total;
+                                    font-size: Theme.font-md;
+                                    color: root.mark-positive ? Theme.positive : Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Ctrl+click adds or removes a row · Shift+click picks a range · Esc clears";
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    mark-cat := GhostButton {
+                                        text: "Set category…";
+                                        clicked => {
+                                            root.picker-marked = true;
+                                            root.picker-x = mark-cat.absolute-position.x;
+                                            root.picker-cell-top = mark-cat.absolute-position.y;
+                                            root.picker-cell-bottom = mark-cat.absolute-position.y + mark-cat.height;
+                                            root.picker-opened();
+                                            root.picker-open = true;
+                                        }
+                                    }
+                                }
+                                if root.splitwise-ready: VerticalLayout {
+                                    alignment: center;
+                                    GhostButton { text: "Split with Splitwise…"; clicked => { root.marked-split-start(); } }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    GhostButton { text: "Delete…"; clicked => { root.marked-delete-start(); } }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconButton { icon: Icons.close; clicked => { root.marks-clear(); } }
+                                }
+                            }
+                        }
+                        if root.selected >= 0 && root.mark-count < 2 && !root.att-open: Rectangle {
                             height: 34px;
                             background: Theme.info-soft;
                             HorizontalLayout {
@@ -1452,7 +1547,7 @@ export component AppWindow inherits Window {
 
     if root.picker-open: Rectangle {
         // Clicking anywhere outside the picker closes it.
-        TouchArea { clicked => { root.picker-open = false; root.parts-line = -1; } }
+        TouchArea { clicked => { root.picker-open = false; root.picker-marked = false; root.parts-line = -1; } }
         picker := CategoryPicker {
             // Opens below the pill unless there is more room above; never covers the pill.
             property <length> room-below: root.height - root.picker-cell-bottom - 18px;
@@ -1467,7 +1562,11 @@ export component AppWindow inherits Window {
             filter-changed(text) => { root.picker-filter-changed(text); }
             step(delta) => { root.picker-step(delta); }
             pick(name) => {
-                if root.parts-line >= 0 {
+                if root.picker-marked && !root.picker-transfer-mode {
+                    root.picker-open = false;
+                    root.picker-marked = false;
+                    root.marked-category-picked(name);
+                } else if root.parts-line >= 0 {
                     root.picker-open = false;
                     root.parts-category-picked(root.parts-line, name);
                     root.parts-line = -1;
@@ -1484,6 +1583,7 @@ export component AppWindow inherits Window {
             cancel => {
                 root.picker-open = false;
                 root.picker-transfer-mode = false;
+                root.picker-marked = false;
                 root.parts-line = -1;
             }
         }
@@ -1580,77 +1680,131 @@ export component AppWindow inherits Window {
             menu := VerticalLayout {
                 padding: 6px;
                 spacing: 2px;
-                Rectangle {
-                    height: 32px;
-                    border-radius: 6px;
-                    background: edit-item.has-hover ? Theme.hover : transparent;
-                    edit-item := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.ctx-open = false;
-                            root.edit-start(root.selected);
-                        }
+                // On a picked row: the actions for all the picked rows.
+                if root.mark-count >= 2: VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        height: 26px;
+                        x: 10px;
+                        text: root.mark-count + " selected · " + root.mark-total;
+                        font-size: Theme.font-xs;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
                     }
-                    Text { x: 10px; text: "Edit transaction…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
-                }
-                Rectangle {
-                    height: 32px;
-                    border-radius: 6px;
-                    background: parts-item.has-hover ? Theme.hover : transparent;
-                    parts-item := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.ctx-open = false;
-                            root.parts-start(root.selected);
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: many-cat.has-hover ? Theme.hover : transparent;
+                        many-cat := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.picker-marked = true; root.picker-x = root.ctx-x; root.picker-cell-top = root.ctx-y; root.picker-cell-bottom = root.ctx-y; root.picker-opened(); root.picker-open = true;
+                            }
                         }
+                        Text { x: 10px; text: "Set category…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
-                    Text { x: 10px; text: "Split by category…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
-                }
-                if root.splitwise-ready: Rectangle {
-                    height: 32px;
-                    border-radius: 6px;
-                    background: split-touch.has-hover ? Theme.hover : transparent;
-                    split-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.ctx-open = false;
-                            root.split-start(root.selected);
+                    if root.splitwise-ready: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: many-split.has-hover ? Theme.hover : transparent;
+                        many-split := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.marked-split-start();
+                            }
                         }
+                        Text { x: 10px; text: "Split with Splitwise…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
-                    Text { x: 10px; text: "Split with Splitwise…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
-                }
-                Rectangle {
-                    height: 32px;
-                    border-radius: 6px;
-                    background: att-item.has-hover ? Theme.hover : transparent;
-                    att-item := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.ctx-open = false;
-                            root.att-opened(root.selected);
-                            root.att-open = true;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: many-del.has-hover ? Theme.negative.with-alpha(0.12) : transparent;
+                        many-del := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.marked-delete-start();
+                            }
                         }
+                        Text { x: 10px; text: "Delete " + root.mark-count + " transactions…"; font-size: Theme.font-md; color: Theme.negative; vertical-alignment: center; height: parent.height; }
                     }
-                    Text { x: 10px; text: "Attachments…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                 }
-                Rectangle {
-                    height: 32px;
-                    border-radius: 6px;
-                    background: del-item.has-hover ? Theme.negative.with-alpha(0.12) : transparent;
-                    del-item := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.ctx-open = false;
-                            root.delete-start(root.selected);
+                if root.mark-count < 2: VerticalLayout {
+                    spacing: 2px;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: edit-item.has-hover ? Theme.hover : transparent;
+                        edit-item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.edit-start(root.selected);
+                            }
                         }
+                        Text { x: 10px; text: "Edit transaction…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
-                    Text { x: 10px; text: "Delete transaction…"; font-size: Theme.font-md; color: Theme.negative; vertical-alignment: center; height: parent.height; }
-                }
-                if !root.splitwise-ready: Text {
-                    text: "Set up Splitwise in Settings to split transactions.";
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: parts-item.has-hover ? Theme.hover : transparent;
+                        parts-item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.parts-start(root.selected);
+                            }
+                        }
+                        Text { x: 10px; text: "Split by category…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    if root.splitwise-ready: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: split-touch.has-hover ? Theme.hover : transparent;
+                        split-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.split-start(root.selected);
+                            }
+                        }
+                        Text { x: 10px; text: "Split with Splitwise…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: att-item.has-hover ? Theme.hover : transparent;
+                        att-item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.att-opened(root.selected);
+                                root.att-open = true;
+                            }
+                        }
+                        Text { x: 10px; text: "Attachments…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: del-item.has-hover ? Theme.negative.with-alpha(0.12) : transparent;
+                        del-item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                root.delete-start(root.selected);
+                            }
+                        }
+                        Text { x: 10px; text: "Delete transaction…"; font-size: Theme.font-md; color: Theme.negative; vertical-alignment: center; height: parent.height; }
+                    }
+                    if !root.splitwise-ready: Text {
+                        text: "Set up Splitwise in Settings to split transactions.";
+                        font-size: Theme.font-xs;
+                        color: Theme.text-faint;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
@@ -2006,7 +2160,8 @@ export component AppWindow inherits Window {
         width: min(min(toast-row.preferred-width, 720px), root.width - 80px);
         height: toast-row.preferred-height;
         x: (root.width - self.width) / 2;
-        y: root.height - self.height - 24px;
+        // Above the Register's selection bar while rows are picked.
+        y: root.height - self.height - (root.page == 0 && root.mark-count >= 2 ? 84px : 24px);
         background: Theme.surface;
         border-radius: Theme.radius-sm;
         border-width: 1px;
