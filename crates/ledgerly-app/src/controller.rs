@@ -9,9 +9,9 @@ use crate::{BillsUi, BudgetUi, CashflowUi, ImportUi};
 use crate::categories::{Categories, PendingMerge, split_name};
 use crate::picker::Picker;
 use crate::register::{Register, format_count, money};
-use ledgerly_core::{Db, Kind, Month, NewBill, Rename, UNCATEGORISED};
+use ledgerly_core::{Db, Kind, Month, NewBill, Rename, Tx, UNCATEGORISED};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, rc::Rc, time::Duration};
 
 pub struct AppState {
     pub db: Db,
@@ -52,6 +52,8 @@ pub struct AppState {
     pub reports: crate::reports_ui::ReportsState,
     /// The transaction the delete confirmation is about.
     pub delete_tx: Option<String>,
+    /// The picked rows being deleted together, instead of `delete_tx`.
+    pub delete_many: Vec<String>,
     /// The transaction being edited.
     pub edit_tx: Option<String>,
     /// A transfer waiting for its other side to be picked: (row, account, candidate ids).
@@ -107,6 +109,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         splitwise: Default::default(),
         reports: Default::default(),
         delete_tx: None,
+        delete_many: Vec::new(),
         edit_tx: None,
         link_pending: None,
         delete_category: None,
@@ -146,6 +149,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
     wire_splitwise(&app, &state);
     wire_reports(&app, &state);
     wire_delete(&app, &state);
+    wire_marks(&app, &state);
     wire_transfers(&app, &state);
     wire_edit(&app, &state);
     wire_parts(&app, &state);
@@ -198,6 +202,16 @@ fn push_register(app: &AppWindow, st: &AppState, took: Duration) {
     app.set_uncategorised_count(st.register.uncategorised() as i32);
     app.set_reg_uncategorised_only(st.register.uncategorised_only);
     app.set_perf(format!("refreshed in {:.1} ms", took.as_secs_f64() * 1000.0).into());
+    push_marks(app, st);
+}
+
+/// How many rows are picked and what they add up to.
+fn push_marks(app: &AppWindow, st: &AppState) {
+    let txs = st.register.marked_txs();
+    let total: i64 = txs.iter().map(|t| t.amount_cents).sum();
+    app.set_mark_count(txs.len() as i32);
+    app.set_mark_total(money(total).into());
+    app.set_mark_positive(total > 0);
 }
 
 fn push_accounts(app: &AppWindow, st: &AppState) {
@@ -2517,6 +2531,10 @@ fn wire_delete(app: &AppWindow, state: &Shared) {
         let Some(app) = weak.upgrade() else { return };
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
+        if !st.delete_many.is_empty() {
+            delete_marked(&app, st);
+            return;
+        }
         let Some(id) = st.delete_tx.clone() else { return };
         let what = app.get_del_title().trim_start_matches("Delete ").trim_end_matches('?').to_string();
         let other = st.register.link_of(&id).map(|(o, _)| o.clone()).filter(|_| app.get_del_both() && !app.get_del_other().is_empty());
@@ -2535,6 +2553,208 @@ fn wire_delete(app: &AppWindow, state: &Shared) {
             Err(e) => app.set_del_message(logged(format!("Not deleted: {e:#}")).into()),
         }
     });
+}
+
+/// The picked transactions, without split parts whose whole transaction is picked too (what
+/// is done to the whole is done to its parts).
+fn marked_wholes(st: &AppState) -> Vec<Tx> {
+    let txs = st.register.marked_txs();
+    let ids: std::collections::HashSet<&str> = txs.iter().map(|t| t.id.as_str()).collect();
+    txs.iter().filter(|t| st.register.split_parent(&t.id).is_none_or(|p| !ids.contains(p))).cloned().collect()
+}
+
+/// "3 Nov – 20 Nov 2026", or one date.
+fn date_span(txs: &[Tx]) -> String {
+    let (Some(first), Some(last)) = (txs.iter().map(|t| t.date.as_str()).min(), txs.iter().map(|t| t.date.as_str()).max()) else { return String::new() };
+    if first == last { crate::register::pretty_date(first) } else { format!("{} – {}", crate::register::pretty_date(first), crate::register::pretty_date(last)) }
+}
+
+/// "Visa", "Visa and Chequing", "Visa, Chequing and Savings": each once, in order.
+pub fn and_list(names: impl IntoIterator<Item = String>) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for n in names {
+        if !seen.contains(&n) {
+            seen.push(n);
+        }
+    }
+    match seen.len() {
+        0 => String::new(),
+        1 => seen.remove(0),
+        _ => {
+            let last = seen.pop().unwrap_or_default();
+            format!("{} and {last}", seen.join(", "))
+        }
+    }
+}
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+fn wire_marks(app: &AppWindow, state: &Shared) {
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_row_clicked(move |row, ctrl, shift| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        let Ok(row) = usize::try_from(row) else { return };
+        let anchor = usize::try_from(app.get_selected()).ok().filter(|&a| a < st.register.model_len());
+        match (shift, anchor) {
+            // Shift keeps the row the range started from selected.
+            (true, Some(a)) => st.register.mark_range(a, row),
+            _ if ctrl => {
+                st.register.toggle_mark(row, anchor);
+                app.set_selected(row as i32);
+            }
+            _ => {
+                st.register.clear_marks();
+                app.set_selected(row as i32);
+            }
+        }
+        push_marks(&app, &st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_mark_all(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        st.register.mark_all();
+        push_marks(&app, &st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_marks_clear(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        st.register.clear_marks();
+        push_marks(&app, &st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_marked_category_picked(move |category| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let message = set_marked_category(st, &category);
+        after_import(&app, st);
+        crate::notice::show(&app, message.into());
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_marked_split_start(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let txs = st.register.marked_txs();
+        crate::splitwise_ui::split_start_many(&app, st, txs);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_marked_delete_start(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        let txs = marked_wholes(&st);
+        if txs.is_empty() {
+            return;
+        }
+        let total: i64 = txs.iter().map(|t| t.amount_cents).sum();
+        app.set_del_title(format!("Delete {}?", plural(txs.len(), "transaction")).into());
+        app.set_del_detail(format!("{} · {} · total {}", date_span(&txs), and_list(txs.iter().map(|t| t.account.clone())), money(total)).into());
+        app.set_del_message("".into());
+        // Transfers whose other side is not picked: offered for deleting too, ticked when
+        // Ledgerly created every one of them.
+        let ids: std::collections::HashSet<&str> = txs.iter().map(|t| t.id.as_str()).collect();
+        let others: Vec<(String, String)> = txs.iter().filter_map(|t| st.register.link_of(&t.id).cloned()).filter(|(o, _)| !ids.contains(o.as_str())).collect();
+        app.set_del_other(and_list(others.iter().map(|(_, a)| a.clone())).into());
+        app.set_del_both(!others.is_empty() && others.iter().all(|(o, _)| o.starts_with("transfer:")));
+        st.delete_tx = None;
+        st.delete_many = txs.into_iter().map(|t| t.id).collect();
+        app.set_del_open(true);
+    });
+}
+
+/// Files every picked row under `category` ("" clears it). Returns what to tell.
+fn set_marked_category(st: &mut AppState, category: &str) -> String {
+    if category == "Transfer" || category.starts_with(crate::picker::TRANSFER_TO) {
+        return "Transfers are linked one row at a time: click the row's category.".into();
+    }
+    let id = if category.is_empty() {
+        None
+    } else {
+        match st.categories_id(category) {
+            Ok(id) => Some(id),
+            Err(e) => return logged(format!("Could not change the category: {e:#}")),
+        }
+    };
+    let (mut changed, mut unlinked, mut unsplit) = (0, 0, 0);
+    let mut failed: Vec<String> = Vec::new();
+    for tx in marked_wholes(st) {
+        if id == tx.category_id && st.register.link_of(&tx.id).is_none() {
+            continue;
+        }
+        let linked = st.register.link_of(&tx.id).is_some();
+        let split = st.register.is_split(&tx.id);
+        let result = (|| -> anyhow::Result<()> {
+            if linked {
+                st.db.unlink_transfer(&tx.id)?;
+            }
+            match id {
+                Some(id) => st.db.set_transaction_category(&tx.id, id),
+                None => st.db.clear_transaction_category(&tx.id),
+            }
+        })();
+        match result {
+            Ok(()) => {
+                changed += 1;
+                unlinked += usize::from(linked);
+                unsplit += usize::from(split && id.is_some());
+            }
+            Err(e) => failed.push(format!("{}: {e:#}", if tx.payee.is_empty() { tx.date.clone() } else { tx.payee.clone() })),
+        }
+    }
+    let mut text = match (changed, id) {
+        (0, _) => "Nothing to change: they are all like that already.".to_string(),
+        (n, Some(_)) => format!("{} under {category} now.", plural(n, "transaction")),
+        (n, None) => format!("{} without a category now.", plural(n, "transaction")),
+    };
+    if unlinked > 0 {
+        text.push_str(&format!(" {} no longer linked as transfers.", plural(unlinked, "row")));
+    }
+    if unsplit > 0 {
+        text.push_str(&format!(" {} no longer split.", plural(unsplit, "row")));
+    }
+    if !failed.is_empty() {
+        text = logged(format!("{text} Not changed: {}", failed.join("; ")));
+    }
+    text
+}
+
+/// Deletes the picked rows after the confirmation, with the other sides of their transfers
+/// when the box is ticked. A row that cannot go (attachments, a part of a split) stays.
+fn delete_marked(app: &AppWindow, st: &mut AppState) {
+    let ids = std::mem::take(&mut st.delete_many);
+    let both = app.get_del_both() && !app.get_del_other().is_empty();
+    let by_id = st.register.by_id().into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<HashMap<String, Tx>>();
+    let mut deleted = 0;
+    let mut failed: Vec<String> = Vec::new();
+    for id in &ids {
+        let other = st.register.link_of(id).map(|(o, _)| o.clone()).filter(|o| both && !ids.contains(o));
+        let result = match &other {
+            Some(o) => st.db.delete_transaction(o).and_then(|_| st.db.delete_transaction(id)),
+            None => st.db.delete_transaction(id),
+        };
+        match result {
+            Ok(()) => deleted += 1,
+            Err(e) => failed.push(format!("{} ({e:#})", by_id.get(id).map_or(id.as_str(), |t| if t.payee.is_empty() { t.date.as_str() } else { t.payee.as_str() }))),
+        }
+    }
+    app.set_del_open(false);
+    app.set_selected(-1);
+    after_import(app, st);
+    let mut text = format!("Deleted {}.", plural(deleted, "transaction"));
+    if !failed.is_empty() {
+        text = logged(format!("{text} Kept: {}.", failed.join("; ")));
+    }
+    crate::notice::show(app, text.into());
 }
 
 impl AppState {

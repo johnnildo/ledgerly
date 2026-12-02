@@ -6,7 +6,7 @@ use crate::categories::{UNGROUPED, split_name};
 use chrono::NaiveDate;
 use ledgerly_core::{Db, SPLIT, Tx, is_non_budget, money::format_cents};
 use slint::{Model, VecModel};
-use std::{cmp::Ordering, collections::HashMap, rc::Rc, time::{Duration, Instant}};
+use std::{cmp::Ordering, collections::{HashMap, HashSet}, rc::Rc, time::{Duration, Instant}};
 
 /// Number of colours in Theme.chips.
 const CHIP_COLOURS: u32 = 8;
@@ -94,6 +94,7 @@ impl Entry {
             transfer_to: links.get(&tx.id).map(|(_, a)| a.as_str()).unwrap_or("").into(),
             split: parts > 0,
             origin: if tx.source == ledgerly_core::transfers::MANUAL { 1 } else if tx.edited { 2 } else { 0 },
+            marked: false,
         };
         let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account).to_lowercase();
         Self { tx, row, haystack }
@@ -126,6 +127,8 @@ pub struct Register {
     pub accounts: Option<std::collections::HashSet<String>>,
     pub sort_column: i32,
     pub sort_ascending: bool,
+    /// The rows picked with Ctrl or Shift, by transaction id: always among the visible ones.
+    marked: HashSet<String>,
 }
 
 impl Register {
@@ -144,6 +147,7 @@ impl Register {
             accounts: None,
             sort_column: 0,
             sort_ascending: false,
+            marked: HashSet::new(),
         }
     }
 
@@ -218,7 +222,10 @@ impl Register {
             let o = key(&entries[x].tx, &entries[y].tx);
             if ascending { o } else { o.reverse() }
         });
-        self.model.set_vec(self.visible.iter().map(|&i| self.entries[i].row.clone()).collect::<Vec<_>>());
+        // Rows the filter hides, or that are gone, are not picked any more.
+        let shown: HashSet<&str> = self.visible.iter().map(|&i| self.entries[i].tx.id.as_str()).collect();
+        self.marked.retain(|id| shown.contains(id.as_str()));
+        self.model.set_vec(self.visible.iter().map(|&i| self.shown_row(i)).collect::<Vec<_>>());
         start.elapsed()
     }
 
@@ -239,7 +246,7 @@ impl Register {
         entry.tx.category_id = Some(id);
         entry.tx.category = name;
         *entry = Entry::new(entry.tx.clone(), &self.active, &self.colours, &self.counts, &self.links, &self.splits);
-        self.model.set_row_data(visible_index, entry.row.clone());
+        self.model.set_row_data(visible_index, self.shown_row(idx));
         Ok(())
     }
 
@@ -287,8 +294,67 @@ impl Register {
         let Some(i) = self.entries.iter().position(|e| e.tx.id == tx_id) else { return };
         self.entries[i].row.attachments = n as i32;
         if let Some(v) = self.visible.iter().position(|&x| x == i) {
-            self.model.set_row_data(v, self.entries[i].row.clone());
+            self.model.set_row_data(v, self.shown_row(i));
         }
+    }
+
+    /// Entry `i`'s row as the list shows it, picked or not.
+    fn shown_row(&self, i: usize) -> TxRow {
+        let mut row = self.entries[i].row.clone();
+        row.marked = self.marked.contains(&self.entries[i].tx.id);
+        row
+    }
+
+    /// Picks or unpicks the rows at these visible indexes, updating only those rows on screen.
+    fn set_marked(&mut self, visible_indexes: impl IntoIterator<Item = usize>, on: bool) {
+        for v in visible_indexes {
+            let Some(&i) = self.visible.get(v) else { continue };
+            let id = &self.entries[i].tx.id;
+            let changed = if on { self.marked.insert(id.clone()) } else { self.marked.remove(id) };
+            if changed {
+                self.model.set_row_data(v, self.shown_row(i));
+            }
+        }
+    }
+
+    /// Unpicks every row.
+    pub fn clear_marks(&mut self) {
+        let picked: Vec<usize> = (0..self.visible.len()).filter(|&v| self.is_marked(v)).collect();
+        self.set_marked(picked, false);
+    }
+
+    pub fn is_marked(&self, visible_index: usize) -> bool {
+        self.visible.get(visible_index).is_some_and(|&i| self.marked.contains(&self.entries[i].tx.id))
+    }
+
+    /// Ctrl+click: picks or unpicks one row. `anchor` is the row selected before, picked too so
+    /// that Ctrl+click on a second row makes a selection of two.
+    pub fn toggle_mark(&mut self, visible_index: usize, anchor: Option<usize>) {
+        if self.marked.is_empty()
+            && let Some(a) = anchor.filter(|&a| a != visible_index)
+        {
+            self.set_marked([a], true);
+        }
+        let on = !self.is_marked(visible_index);
+        self.set_marked([visible_index], on);
+    }
+
+    /// Shift+click: picks the rows from `anchor` to `visible_index`, and only those.
+    pub fn mark_range(&mut self, anchor: usize, visible_index: usize) {
+        let (a, b) = (anchor.min(visible_index), anchor.max(visible_index));
+        let outside: Vec<usize> = (0..self.visible.len()).filter(|&v| (v < a || v > b) && self.is_marked(v)).collect();
+        self.set_marked(outside, false);
+        self.set_marked(a..=b.min(self.visible.len().saturating_sub(1)), true);
+    }
+
+    /// Ctrl+A: picks every visible row.
+    pub fn mark_all(&mut self) {
+        self.set_marked(0..self.visible.len(), true);
+    }
+
+    /// The picked transactions, in the order the list shows them.
+    pub fn marked_txs(&self) -> Vec<Tx> {
+        self.visible.iter().map(|&i| &self.entries[i].tx).filter(|t| self.marked.contains(&t.id)).cloned().collect()
     }
 
     /// Transactions without a category that move money ($0.00 rows change nothing).

@@ -6,7 +6,7 @@
 use crate::{AppWindow, BillsUi, BudgetUi, CashflowUi, ImportUi, ReportsUi, SettingsUi, SplitUi};
 use crate::controller::{Shared, build};
 use anyhow::{Context, Result, ensure};
-use ledgerly_core::TRANSFER;
+use ledgerly_core::{TRANSFER, Tx};
 use slint::Rgb8Pixel;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -553,6 +553,95 @@ pub fn run(dir: &Path) -> Result<()> {
     set.invoke_person_picked(0);
     set.invoke_save();
     ensure!(state.borrow().db.splitwise_books_of()?.is_none(), "back to the key owner");
+
+    // Several rows at once: Ctrl+click, Shift+click and Ctrl+A pick rows; the bar shows their
+    // total and sets a category, splits them as one Splitwise expense, or deletes them.
+    app.set_page(0);
+    app.invoke_filter_changed("".into());
+    let reg = |i: usize| state.borrow().register.tx_at(i).cloned();
+    let marked = || state.borrow().register.marked_txs();
+    app.invoke_row_clicked(0, false, false);
+    app.invoke_row_clicked(2, true, false);
+    ensure!(app.get_mark_count() == 2 && marked().len() == 2, "Ctrl+click on a second row should pick both: {}", app.get_mark_count());
+    app.invoke_row_clicked(5, false, true);
+    let range: Vec<Tx> = (2..=5).filter_map(reg).collect();
+    ensure!(marked().iter().map(|t| &t.id).eq(range.iter().map(|t| &t.id)), "Shift+click should pick rows 2 to 5 only");
+    let total: i64 = range.iter().map(|t| t.amount_cents).sum();
+    ensure!(app.get_mark_count() == 4 && app.get_mark_total() == crate::register::money(total).as_str(), "4 picked should total {}: {} {}", crate::register::money(total), app.get_mark_count(), app.get_mark_total());
+    println!("36 four rows picked: total {} | render {}", app.get_mark_total(), ms(shot("36-register-selection.png")?));
+    app.set_ctx_x(700.0);
+    app.set_ctx_y(420.0);
+    app.set_ctx_open(true);
+    println!("   right-click on them | render {}", ms(shot("36b-selection-menu.png")?));
+    app.set_ctx_open(false);
+    app.invoke_row_clicked(3, true, false);
+    ensure!(app.get_mark_count() == 3, "Ctrl+click on a picked row should unpick it");
+    app.invoke_row_clicked(1, false, false);
+    ensure!(app.get_mark_count() == 0, "a plain click should clear the picks");
+    app.invoke_mark_all();
+    ensure!(app.get_mark_count() as usize == state.borrow().register.model_len(), "Ctrl+A should pick every row");
+    app.invoke_marks_clear();
+    ensure!(app.get_mark_count() == 0, "Esc should clear the picks");
+
+    // Set one category on three plain rows: not transfers, not split, nothing to do with Splitwise.
+    let plain = |n: usize, ok: &dyn Fn(&Tx) -> bool| -> Vec<usize> {
+        let st = state.borrow();
+        (0..st.register.model_len())
+            .filter(|&i| st.register.tx_at(i).is_some_and(|t| ok(t) && st.register.link_of(&t.id).is_none() && !st.register.is_split(&t.id) && st.register.split_parent(&t.id).is_none() && t.account != "Tester"))
+            .take(n)
+            .collect()
+    };
+    let three = plain(3, &|t| t.category != "Food:Restaurants");
+    ensure!(three.len() == 3, "no three plain rows");
+    let ids: Vec<String> = three.iter().filter_map(|&i| reg(i)).map(|t| t.id).collect();
+    app.invoke_row_clicked(three[0] as i32, false, false);
+    for &i in &three[1..] {
+        app.invoke_row_clicked(i as i32, true, false);
+    }
+    app.invoke_marked_category_picked("Food:Restaurants".into());
+    let cats: Vec<String> = { let st = state.borrow(); let by = st.register.by_id(); ids.iter().filter_map(|id| by.get(id.as_str()).map(|t| t.category.clone())).collect() };
+    ensure!(cats.iter().all(|c| c == "Food:Restaurants"), "the picked rows should all be Food:Restaurants: {cats:?} ({})", app.get_notice());
+    ensure!(app.get_mark_count() == 3, "the rows stay picked after a category");
+    println!("   category for 3: {}", app.get_notice());
+    app.invoke_marked_category_picked("Transfer".into());
+    ensure!(app.get_notice().contains("one row at a time"), "a transfer for many rows should be refused: {}", app.get_notice());
+    app.invoke_marks_clear();
+
+    // Two spending rows as one Splitwise expense.
+    let two = plain(2, &|t| t.amount_cents < -500);
+    let pair: Vec<Tx> = two.iter().filter_map(|&i| reg(i)).collect();
+    let cost: i64 = -pair.iter().map(|t| t.amount_cents).sum::<i64>();
+    app.invoke_row_clicked(two[0] as i32, false, false);
+    app.invoke_row_clicked(two[1] as i32, true, false);
+    let before = tester().unwrap_or(0);
+    app.invoke_marked_split_start();
+    ensure!(split.get_open() && split.get_title().contains("2 transactions"), "the split dialog should open for both: {} {}", split.get_title(), app.get_notice());
+    ensure!(split.get_share_hint().contains("(50%)"), "the share should start at half: {}", split.get_share_hint());
+    println!("37 split two as one: {} | {} | render {}", split.get_subtitle(), split.get_description(), ms(shot("37-split-many.png")?));
+    let description = split.get_description().to_string();
+    split.set_their_share("50%".into());
+    split.invoke_create();
+    ensure!(!split.get_open(), "split of two failed: {}", split.get_message());
+    let made = fake.made.borrow().last().and_then(|v| v["description"].as_str().map(str::to_string));
+    ensure!(made.as_deref() == Some(description.as_str()), "one expense for both: {made:?}");
+    ensure!(tester() == Some(before + (cost as f64 / 2.0).round() as i64), "Tester gains half the total: {:?}", tester());
+    ensure!(app.get_mark_count() == 0, "the picks clear after the split");
+    println!("   {}", app.get_notice());
+
+    // Delete two rows together.
+    let files = state.borrow().db.attachment_counts()?;
+    let gone = plain(2, &|t| !files.contains_key(&t.id));
+    let gone_ids: Vec<String> = gone.iter().filter_map(|&i| reg(i)).map(|t| t.id).collect();
+    let count = state.borrow().register.transactions().count();
+    app.invoke_row_clicked(gone[0] as i32, false, false);
+    app.invoke_row_clicked(gone[1] as i32, true, false);
+    app.invoke_marked_delete_start();
+    ensure!(app.get_del_open() && app.get_del_title() == "Delete 2 transactions?", "the delete question: {}", app.get_del_title());
+    println!("38 delete two: {} | {} | render {}", app.get_del_title(), app.get_del_detail(), ms(shot("38-delete-many.png")?));
+    app.invoke_delete_confirmed();
+    ensure!(!app.get_del_open() && state.borrow().register.transactions().count() == count - 2, "two rows should be gone: {}", app.get_notice());
+    ensure!(gone_ids.iter().all(|id| !state.borrow().register.by_id().contains_key(id.as_str())), "the picked rows should be the ones gone");
+    println!("   {}", app.get_notice());
 
     // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
     let inbox = work.join("inbox");

@@ -39,8 +39,8 @@ pub struct SwState {
     /// Groups still to import, and the one in the dialog with what it would do.
     pub queue: VecDeque<GroupLink>,
     pub current: Option<(String, Plan)>,
-    /// The transaction being split and the groups offered.
-    pub split_tx: Option<Tx>,
+    /// The transactions being split (one expense for all of them) and the groups offered.
+    pub split_txs: Vec<Tx>,
     pub split_groups: Vec<GroupLink>,
     /// The Settings page has changes not saved yet.
     pub dirty: bool,
@@ -90,7 +90,7 @@ fn share_cents(text: &str, cost: i64) -> Result<i64> {
 /// Shows what the share field comes to, as it is typed.
 pub fn share_edited(app: &AppWindow, st: &AppState, text: &str) {
     let ui = app.global::<SplitUi>();
-    let Some(cost) = st.splitwise.split_tx.as_ref().map(|t| t.amount_cents.abs()) else { return };
+    let Some(cost) = split_cost(&st.splitwise.split_txs) else { return };
     match share_cents(text, cost) {
         Ok(c) => {
             ui.set_share_hint(format!("${} of ${} ({:.0}%)", plain(c), plain(cost), c as f64 * 100.0 / cost as f64).into());
@@ -528,34 +528,90 @@ pub fn confirm(st: &mut AppState) -> Option<Result<String>> {
 
 // ---- Split ----
 
+/// What the expense costs: the transactions' total, without its sign. None when there are none.
+fn split_cost(txs: &[Tx]) -> Option<i64> {
+    (!txs.is_empty()).then(|| txs.iter().map(|t| t.amount_cents).sum::<i64>().abs())
+}
+
 pub fn split_start(app: &AppWindow, st: &mut AppState, index: usize) {
     let Some(tx) = st.register.tx_at(index).cloned() else { return };
-    if st.register.is_split(&tx.id) {
-        crate::notice::show(&app, "This transaction is split: share one of its parts with Splitwise instead.".into());
-        return;
+    split_start_many(app, st, vec![tx]);
+}
+
+/// Opens the Split dialog for one Splitwise expense covering `txs`.
+pub fn split_start_many(app: &AppWindow, st: &mut AppState, txs: Vec<Tx>) {
+    let Some(first) = txs.first().cloned() else { return };
+    let one = txs.len() == 1;
+    let refuse = |text: String| crate::notice::show(app, text.into());
+    if let Some(t) = txs.iter().find(|t| st.register.is_split(&t.id)) {
+        return refuse(if one {
+            "This transaction is split: share one of its parts with Splitwise instead.".into()
+        } else {
+            format!("\"{}\" is split: share one of its parts with Splitwise instead.", t.payee)
+        });
     }
     let groups = linked(st);
     if groups.is_empty() {
-        crate::notice::show(&app, "Choose the Splitwise groups to import in Settings first.".into());
-        return;
+        return refuse("Choose the Splitwise groups to import in Settings first.".into());
     }
-    if groups.iter().any(|g| g.account == tx.account) {
-        crate::notice::show(&app, format!("That row is in {}, which Splitwise fills; split the bank or card transaction instead.", tx.account).into());
-        return;
+    if let Some(t) = txs.iter().find(|t| groups.iter().any(|g| g.account == t.account)) {
+        return refuse(format!("{} is in {}, which Splitwise fills; split the bank or card transaction instead.", if one { "That row".to_string() } else { format!("\"{}\"", t.payee) }, t.account));
+    }
+    if !one && (txs.iter().any(|t| t.amount_cents == 0) || txs.iter().any(|t| t.amount_cents.signum() != first.amount_cents.signum())) {
+        return refuse("Pick only spending, or only refunds, to split as one expense.".into());
     }
     let ui = app.global::<SplitUi>();
-    ui.set_title(format!("Split \"{}\"", tx.payee).into());
-    ui.set_subtitle(format!("{} · {} · {}", pretty_date(&tx.date), tx.account, money(tx.amount_cents)).into());
+    if one {
+        ui.set_title(format!("Split \"{}\"", first.payee).into());
+        ui.set_subtitle(format!("{} · {} · {}", pretty_date(&first.date), first.account, money(first.amount_cents)).into());
+    } else {
+        let total: i64 = txs.iter().map(|t| t.amount_cents).sum();
+        ui.set_title(format!("Split {} transactions as one expense", txs.len()).into());
+        let dates = {
+            let a = txs.iter().map(|t| t.date.as_str()).min().unwrap_or_default();
+            let b = txs.iter().map(|t| t.date.as_str()).max().unwrap_or_default();
+            if a == b { pretty_date(a) } else { format!("{} – {}", pretty_date(a), pretty_date(b)) }
+        };
+        ui.set_subtitle(format!("{dates} · {} · {}", crate::controller::and_list(txs.iter().map(|t| t.account.clone())), money(total)).into());
+    }
     ui.set_groups(ModelRc::new(VecModel::from(groups.iter().map(|g| SharedString::from(g.name.as_str())).collect::<Vec<_>>())));
     ui.set_group_index(0);
     ui.set_their_share("50%".into());
-    ui.set_description(tx.payee.as_str().into());
+    ui.set_description(description_for(&txs).into());
     ui.set_date(Local::now().date_naive().format("%Y-%m-%d").to_string().into());
     ui.set_message("".into());
-    st.splitwise.split_tx = Some(tx);
+    st.splitwise.split_txs = txs;
     st.splitwise.split_groups = groups;
     share_edited(app, st, "50%");
     ui.set_open(true);
+}
+
+/// The expense's description to start from: the payee, or the payees.
+fn description_for(txs: &[Tx]) -> String {
+    let mut payees: Vec<&str> = Vec::new();
+    for t in txs {
+        if !t.payee.is_empty() && !payees.contains(&t.payee.as_str()) {
+            payees.push(&t.payee);
+        }
+    }
+    match payees.len() {
+        0 => String::new(),
+        1..=3 => crate::controller::and_list(payees.iter().map(|p| p.to_string())),
+        n => format!("{}, {} and {} more", payees[0], payees[1], n - 2),
+    }
+}
+
+/// The category the expense takes in the Splitwise account: the one with the most money among
+/// the transactions.
+fn main_category(txs: &[Tx]) -> String {
+    let mut by: Vec<(String, i64)> = Vec::new();
+    for t in txs {
+        match by.iter_mut().find(|(c, _)| *c == t.category) {
+            Some(entry) => entry.1 += t.amount_cents.abs(),
+            None => by.push((t.category.clone(), t.amount_cents.abs())),
+        }
+    }
+    by.into_iter().max_by_key(|(_, cents)| *cents).map(|(c, _)| c).unwrap_or_default()
 }
 
 pub fn split_create(app: &AppWindow, st: &mut AppState) {
@@ -563,7 +619,11 @@ pub fn split_create(app: &AppWindow, st: &mut AppState) {
     match create(st, ui.get_group_index().max(0) as usize, ui.get_description().trim(), ui.get_their_share().as_str(), ui.get_date().trim()) {
         Ok(message) => {
             ui.set_open(false);
-            st.splitwise.split_tx = None;
+            let many = st.splitwise.split_txs.len() > 1;
+            st.splitwise.split_txs.clear();
+            if many {
+                st.register.clear_marks();
+            }
             after_import(app, st);
             crate::notice::show(&app, message.into());
         }
@@ -572,13 +632,13 @@ pub fn split_create(app: &AppWindow, st: &mut AppState) {
 }
 
 fn create(st: &mut AppState, group_index: usize, description: &str, share_text: &str, date_text: &str) -> Result<String> {
-    let tx = st.splitwise.split_tx.clone().ok_or_else(|| anyhow!("no transaction to split"))?;
+    let txs = st.splitwise.split_txs.clone();
+    let cost = split_cost(&txs).ok_or_else(|| anyhow!("no transaction to split"))?;
     let link = st.splitwise.split_groups.get(group_index).cloned().ok_or_else(|| anyhow!("pick a group"))?;
     if description.is_empty() {
         bail!("The description is empty.");
     }
     let date = NaiveDate::parse_from_str(date_text, "%Y-%m-%d").map_err(|_| anyhow!("\"{date_text}\" is not a date like 2026-11-18."))?;
-    let cost = tx.amount_cents.abs();
     let share = share_cents(share_text, cost)?;
     let me = me(st)?;
     let api = api(st)?;
@@ -600,8 +660,14 @@ fn create(st: &mut AppState, group_index: usize, description: &str, share_text: 
     let created = api.create(&new)?;
     let entry = splitwise::entry(&created, me, &st.db.payment_labels()?).ok_or_else(|| anyhow!("Splitwise's answer did not include you"))?;
     let plan = Plan { new: vec![entry.clone()], ..Plan::default() };
-    let categories = HashMap::from([(entry.id.clone(), tx.category.clone())]);
+    let categories = HashMap::from([(entry.id.clone(), main_category(&txs))]);
     st.db.apply_splitwise(&link.account, &plan, &categories)?;
-    st.db.set_splitwise_memo(&link.account, &entry.id, &format!("Split from {}, {}", tx.account, pretty_date(&tx.date)))?;
+    let from: Vec<String> = txs.iter().map(|t| format!("{}, {}", t.account, pretty_date(&t.date))).collect();
+    let memo = match from.len() {
+        1 => format!("Split from {}", from[0]),
+        n if n <= 3 => format!("Split from {}", from.join("; ")),
+        n => format!("Split from {}; {} and {} more", from[0], from[1], n - 2),
+    };
+    st.db.set_splitwise_memo(&link.account, &entry.id, &memo)?;
     Ok(format!("Added to Splitwise ({}): {} owes {}. It is in {} too.", link.name, others[0].1, money(share).trim_start_matches('+'), link.account))
 }
