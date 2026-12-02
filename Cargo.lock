@@ -3012,6 +3012,7 @@ dependencies = [
  "slint-build",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.59.0",
  "zbus",
 ]

@@ -6,8 +6,14 @@ use slint::ComponentHandle;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+/// Marks the line carrying the launcher's activation token; the other lines are files.
+const TOKEN: &str = "activation-token:";
+
 fn as_text(files: &[PathBuf]) -> String {
-    let lines: Vec<String> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()).to_string_lossy().into_owned()).collect();
+    let mut lines: Vec<String> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()).to_string_lossy().into_owned()).collect();
+    if let Some(token) = crate::raise::launch_token() {
+        lines.insert(0, format!("{TOKEN}{token}"));
+    }
     lines.join("\n")
 }
 
@@ -18,10 +24,11 @@ fn receive(mut stream: impl Read, weak: &slint::Weak<crate::AppWindow>) {
         return;
     }
     // Windows long paths come back from canonicalize as \\?\C:\...; the plain form opens fine.
-    let files: Vec<slint::SharedString> = text.lines().filter(|l| !l.is_empty()).map(|l| l.trim_start_matches(r"\\?\").into()).collect();
+    let token = text.lines().find_map(|l| l.strip_prefix(TOKEN)).map(str::to_string);
+    let files: Vec<slint::SharedString> = text.lines().filter(|l| !l.is_empty() && !l.starts_with(TOKEN)).map(|l| l.trim_start_matches(r"\\?\").into()).collect();
     let _ = weak.upgrade_in_event_loop(move |app| {
         app.global::<crate::ImportUi>().invoke_files_opened(slint::ModelRc::new(slint::VecModel::from(files)));
-        let _ = app.show();
+        crate::raise::raise(&app, token);
     });
 }
 
@@ -92,6 +99,7 @@ mod channel {
 
 /// Sends `files` to a running Ledgerly; false when there is none.
 pub fn forward(files: &[PathBuf]) -> bool {
+    crate::raise::allow_other_to_come_forward();
     channel::forward(files)
 }
 

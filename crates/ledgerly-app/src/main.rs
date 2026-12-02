@@ -19,6 +19,7 @@ mod headless;
 mod notice;
 mod parts_ui;
 mod picker;
+mod raise;
 mod register;
 mod reports_ui;
 mod platform;

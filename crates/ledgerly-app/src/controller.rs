@@ -2016,7 +2016,22 @@ fn statement_about(s: &ledgerly_core::import::ofx::Statement) -> String {
 }
 
 /// Queues bank files and shows the first if nothing is on screen.
+/// One spelling per file, to tell a file opened again: absolute, links resolved (on Windows
+/// without the \\?\ prefix canonicalize adds, as the file manager gives it).
+fn same_file_path(path: &std::path::Path) -> PathBuf {
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = full.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) => PathBuf::from(plain),
+        None => full,
+    }
+}
+
 pub fn open_import_files(app: &AppWindow, st: &mut AppState, paths: Vec<PathBuf>) {
+    // A file double-clicked again while it is on screen or waiting is not imported twice.
+    let open: Vec<PathBuf> = st.imports.current.iter().map(|c| c.path.clone()).chain(st.imports.csv.iter().map(|c| c.path.clone())).chain(st.imports.queue.iter().cloned()).collect();
+    let mut paths: Vec<PathBuf> = paths.into_iter().map(|p| same_file_path(&p)).filter(|p| !open.contains(p)).collect();
+    paths.dedup();
     if paths.is_empty() {
         return;
     }

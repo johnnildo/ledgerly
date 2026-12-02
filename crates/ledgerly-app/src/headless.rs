@@ -198,6 +198,9 @@ pub fn run(dir: &Path) -> Result<()> {
     let before_rows = state.borrow().register.transactions().count();
     crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone(), broken.clone()]);
     ensure!(imp.get_open() && imp.get_step() == 0, "an unknown bank account should ask for the account (step {})", imp.get_step());
+    // Double-clicking a file again while it is on screen or waiting does not queue it twice.
+    crate::controller::open_import_files(&app, &mut state.borrow_mut(), vec![ofx.clone(), ofx_dir.join("../ofx/broken.ofx")]);
+    ensure!(state.borrow().imports.total == 2 && state.borrow().imports.queue.len() == 1, "a file opened again was queued again ({} files)", state.borrow().imports.total);
     ensure!(imp.get_account_index() == 0 && imp.get_accounts().row_data(0).as_deref() == Some("New account"), "New account should come first");
     ensure!(imp.get_new_name() == "Chequing …0001", "suggested {:?}", imp.get_new_name());
     imp.set_new_name("sam".into());
