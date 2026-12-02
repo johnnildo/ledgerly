@@ -27,6 +27,8 @@ zbus = "5"
 # Files dropped on the window under Wayland, which winit does not report (see dropped.rs).
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
+# Bringing the window forward when a file is opened again (see raise.rs).
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
