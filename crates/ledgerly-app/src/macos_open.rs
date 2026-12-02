@@ -13,6 +13,7 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::NSApplication;
 use objc2_foundation::{NSArray, NSURL};
+use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
