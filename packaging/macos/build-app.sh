@@ -113,5 +113,11 @@ cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 dmg="packaging/macos/Ledgerly-$version.dmg"
 rm -f "$dmg"
-hdiutil create -volname Ledgerly -srcfolder "$stage" -ov -format UDZO "$dmg"
+# hdiutil fails now and then on CI runners ("Resource busy"); a second try usually works.
+for try in 1 2 3; do
+  hdiutil create -volname Ledgerly -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+  [ "$try" = 3 ] && exit 1
+  echo "hdiutil failed; trying again" >&2
+  sleep 5
+done
 echo "$dmg"
