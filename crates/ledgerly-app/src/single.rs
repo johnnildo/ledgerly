@@ -26,6 +26,18 @@ fn receive(mut stream: impl Read, weak: &slint::Weak<crate::AppWindow>) {
     // Windows long paths come back from canonicalize as \\?\C:\...; the plain form opens fine.
     let token = text.lines().find_map(|l| l.strip_prefix(TOKEN)).map(str::to_string);
     let files: Vec<slint::SharedString> = text.lines().filter(|l| !l.is_empty() && !l.starts_with(TOKEN)).map(|l| l.trim_start_matches(r"\\?\").into()).collect();
+    show(files, token, weak);
+}
+
+/// Opens `files` in the window, as a second Ledgerly sending them would (macOS sends files
+/// opened from the Finder to the running app itself: see macos_open.rs).
+#[cfg(target_os = "macos")]
+pub fn deliver(weak: &slint::Weak<crate::AppWindow>, files: &[PathBuf]) {
+    show(files.iter().map(|f| f.to_string_lossy().as_ref().into()).collect(), None, weak);
+}
+
+/// Queues `files` for import and brings the window to the front.
+fn show(files: Vec<slint::SharedString>, token: Option<String>, weak: &slint::Weak<crate::AppWindow>) {
     let _ = weak.upgrade_in_event_loop(move |app| {
         app.global::<crate::ImportUi>().invoke_files_opened(slint::ModelRc::new(slint::VecModel::from(files)));
         crate::raise::raise(&app, token);
