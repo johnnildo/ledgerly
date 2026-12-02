@@ -6,9 +6,10 @@ import { CategoryPicker, PickRow } from "category-picker.slint";
 import { AttachmentsPanel, AttRow, Preview } from "attachments-panel.slint";
 import { AttachmentsPage, AllAttRow } from "attachments-page.slint";
 import { BudgetPage, BudgetDetail, BudgetUi, BudgetRow, MonthCell, YearRow, YearCell, Stat, Suggestion, DetailLine } from "budget-page.slint";
-import { BillsPage, BillEditor, BillsUi, BillRow, SharedRow } from "bills-page.slint";
+import { BillsPage, BillFields, BillsUi, BillRow, SharedRow } from "bills-page.slint";
 import { CashflowPage, CashflowUi, FlowRow } from "cashflow-page.slint";
 import { ImportDialog, ImportUi, ImportLine } from "import-dialog.slint";
+import { FormDialog } from "form-dialog.slint";
 import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow } from "settings-page.slint";
 import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
 
@@ -284,18 +285,25 @@ export component AppWindow inherits Window {
     in property <int> acc-sort-column: 0;
     in property <bool> acc-sort-ascending: false;
     callback acc-sort-by(int);
-    in property <string> acc-message;
-    in property <bool> acc-message-warning;
     callback acc-refresh();
     callback acc-set-archived(int, bool);
-    // New account: the name field under the title, and adding it.
-    in-out property <bool> acc-adding;
-    in-out property <string> acc-new-name;
+    // The New / Edit account dialog: acc-dialog-id is the account edited, -1 for a new one.
+    in-out property <bool> acc-dialog-open;
+    in-out property <int> acc-dialog-id: -1;
+    in-out property <string> acc-edit-name;
+    in-out property <string> acc-dialog-message;
+    in property <bool> acc-merge-pending;
     callback acc-add(string);
+    callback acc-edit(int);
+    callback acc-rename(int, string);
+    callback acc-merge-confirm();
+    callback acc-dialog-close();
 
     // Categories
     in property <[CatRow]> cat-rows;
     in-out property <int> cat-selected: -1;
+    // The New / Edit category dialog; it edits cat-selected's row, or adds when that is -1.
+    in-out property <bool> cat-dialog-open;
     in-out property <string> cat-edit-name;
     in-out property <bool> cat-show-archived: false;
     in property <string> cat-message;
@@ -572,10 +580,31 @@ export component AppWindow inherits Window {
                 padding: Theme.page-padding;
                 spacing: 20px;
 
-                VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-                    Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                        Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        import-button := MenuButton {
+                            text: "Import";
+                            icon: Icons.import;
+                            open: root.import-open;
+                            clicked => { root.import-open = !root.import-open; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "New transaction";
+                            icon: Icons.plus;
+                            clicked => { root.new-start(); }
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -660,17 +689,6 @@ export component AppWindow inherits Window {
                                 font-size: Theme.font-sm;
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
-                            }
-                            import-button := MenuButton {
-                                text: "Import";
-                                icon: Icons.import;
-                                open: root.import-open;
-                                clicked => { root.import-open = !root.import-open; }
-                            }
-                            PrimaryButton {
-                                text: "New transaction";
-                                icon: Icons.plus;
-                                clicked => { root.new-start(); }
                             }
                         }
                         Divider { }
@@ -965,8 +983,12 @@ export component AppWindow inherits Window {
                         PrimaryButton {
                             text: "New account";
                             icon: Icons.plus;
-                            enabled: !root.acc-adding;
-                            clicked => { root.acc-adding = true; }
+                            clicked => {
+                                root.acc-dialog-id = -1;
+                                root.acc-edit-name = "";
+                                root.acc-dialog-message = "";
+                                root.acc-dialog-open = true;
+                            }
                         }
                     }
                 }
@@ -983,28 +1005,6 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.acc-adding: Card {
-                    VerticalLayout {
-                        padding: 14px;
-                        padding-left: 20px;
-                        spacing: 8px;
-                        Text { text: "NEW ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            InputField {
-                                horizontal-stretch: 1;
-                                text <=> root.acc-new-name;
-                                placeholder: "Account name, like Chequing or Visa";
-                                accepted(t) => { root.acc-add(t); }
-                                init => { self.focus-input(); }
-                            }
-                            PrimaryButton { text: "Add"; clicked => { root.acc-add(root.acc-new-name); } }
-                            GhostButton { text: "Cancel"; height: 36px; clicked => { root.acc-adding = false; root.acc-new-name = ""; } }
-                        }
-                    }
-                }
-
-                if root.acc-message != "": Banner { text: root.acc-message; warning: root.acc-message-warning; }
 
                 Card {
                     vertical-stretch: 1;
@@ -1046,7 +1046,11 @@ export component AppWindow inherits Window {
                                 height: a.is-group ? 36px : 58px;
                                 background: a.is-group ? Theme.surface-alt : (atouch.has-hover ? Theme.hover : transparent);
 
-                                atouch := TouchArea { enabled: !a.is-group; }
+                                atouch := TouchArea {
+                                    enabled: !a.is-group;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.acc-edit(a.id); }
+                                }
                                 if a.is-group: HorizontalLayout {
                                     padding-left: 20px;
                                     Text {
@@ -1200,7 +1204,7 @@ export component AppWindow inherits Window {
                         PrimaryButton {
                             text: "New category";
                             icon: Icons.plus;
-                            clicked => { root.cat-select(-1); new-name.text = ""; }
+                            clicked => { root.cat-select(-1); root.cat-dialog-open = true; }
                         }
                     }
                 }
@@ -1246,7 +1250,7 @@ export component AppWindow inherits Window {
 
                                 ctouch := TouchArea {
                                     enabled: !c.is-group;
-                                    clicked => { root.cat-select(i); }
+                                    clicked => { root.cat-select(i); root.cat-dialog-open = true; }
                                 }
                                 if c.is-group: HorizontalLayout {
                                     padding-left: 20px;
@@ -1332,90 +1336,6 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                Card {
-                    VerticalLayout {
-                        padding: 16px;
-                        spacing: 12px;
-                        Text {
-                            text: root.cat-selected >= 0 ? "Rename category" : "New category";
-                            font-size: Theme.font-lg;
-                            font-weight: 650;
-                            color: Theme.text;
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            new-name := InputField {
-                                horizontal-stretch: 1;
-                                text <=> root.cat-edit-name;
-                                placeholder: "Group:Name, e.g. Housing:Parking";
-                                accepted(text) => {
-                                    if root.cat-selected >= 0 {
-                                        root.cat-rename(root.cat-rows[root.cat-selected].id, text);
-                                    } else {
-                                        root.cat-add(text);
-                                    }
-                                }
-                            }
-                            PrimaryButton {
-                                text: root.cat-selected >= 0 ? "Rename" : "Add";
-                                clicked => {
-                                    if root.cat-selected >= 0 {
-                                        root.cat-rename(root.cat-rows[root.cat-selected].id, root.cat-edit-name);
-                                    } else {
-                                        root.cat-add(root.cat-edit-name);
-                                    }
-                                }
-                            }
-                            if root.cat-selected >= 0: VerticalLayout {
-                                alignment: center;
-                                GhostButton {
-                                    text: "Delete…";
-                                    height: 36px;
-                                    clicked => { root.cat-delete-start(root.cat-rows[root.cat-selected].id); }
-                                }
-                            }
-                        }
-                        if root.cat-message != "": Banner {
-                            text: root.cat-message;
-                            warning: root.cat-merge-pending || root.cat-delete-pending;
-                            if root.cat-delete-pending: VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    height: 32px;
-                                    width: cat-del-label.preferred-width + 24px;
-                                    border-radius: Theme.radius-sm;
-                                    background: cat-del-touch.has-hover ? Theme.negative.darker(0.15) : Theme.negative;
-                                    cat-del-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.cat-delete-confirm(); }
-                                    }
-                                    cat-del-label := Text { text: "Delete"; font-size: Theme.font-md; font-weight: 600; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
-                                }
-                            }
-                            if root.cat-delete-pending: VerticalLayout {
-                                alignment: center;
-                                GhostButton {
-                                    text: "Cancel";
-                                    clicked => { root.cat-merge-cancel(); }
-                                }
-                            }
-                            if root.cat-merge-pending: VerticalLayout {
-                                alignment: center;
-                                PrimaryButton {
-                                    text: "Merge";
-                                    clicked => { root.cat-merge-confirm(); }
-                                }
-                            }
-                            if root.cat-merge-pending: VerticalLayout {
-                                alignment: center;
-                                GhostButton {
-                                    text: "Cancel";
-                                    clicked => { root.cat-merge-cancel(); }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -1581,15 +1501,17 @@ export component AppWindow inherits Window {
         }
     }
 
-    if BillsUi.editing: Rectangle {
-        background: #00000040;
-        TouchArea { clicked => { BillsUi.editing = false; } }
-        BillEditor {
-            x: parent.width - self.width;
-            width: min(480px, parent.width - 120px);
-            height: parent.height;
+    if BillsUi.editing: FormDialog {
+        title: BillsUi.edit-id < 0 ? "New bill" : "Edit bill";
+        message: BillsUi.e-message;
+        primary-text: BillsUi.edit-id < 0 ? "Add" : "Save";
+        delete-text: BillsUi.edit-id >= 0 ? "Delete" : "";
+        panel-width: 560px;
+        close => { BillsUi.editing = false; }
+        primary => { BillsUi.save(); }
+        delete => { BillsUi.delete(); }
+        BillFields {
             init => { self.focus-panel(); }
-            close => { BillsUi.editing = false; }
         }
     }
 
@@ -1853,80 +1775,135 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.edit-open: Rectangle {
-        background: #00000050;
-        TouchArea { }
-        Rectangle {
-            width: min(560px, parent.width - 80px);
-            height: edit-panel.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 28px;
-            drop-shadow-color: #00000050;
-            TouchArea { }
-            edit-panel := VerticalLayout {
-                padding: 24px;
-                spacing: 12px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 3px;
-                        Text { text: root.edit-new ? "New transaction" : "Edit transaction"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
-                        Text { text: root.edit-about; font-size: Theme.font-sm; color: Theme.text-muted; wrap: word-wrap; }
+    if root.cat-dialog-open: FormDialog {
+        title: root.cat-selected >= 0 ? "Edit category" : "New category";
+        subtitle: root.cat-selected >= 0
+            ? "Renaming keeps its transactions; imports that use the old name still land here."
+            : "Group:Name puts it in a group, like Housing:Parking.";
+        message: root.cat-message;
+        primary-text: root.cat-selected >= 0 ? "Save" : "Add";
+        delete-text: root.cat-selected >= 0 ? "Delete…" : "";
+        confirm-text: root.cat-delete-pending ? "Delete" : (root.cat-merge-pending ? "Merge" : "");
+        close => {
+            root.cat-merge-cancel();
+            root.cat-dialog-open = false;
+        }
+        primary => {
+            if root.cat-selected >= 0 {
+                root.cat-rename(root.cat-rows[root.cat-selected].id, root.cat-edit-name);
+            } else {
+                root.cat-add(root.cat-edit-name);
+            }
+        }
+        delete => { root.cat-delete-start(root.cat-rows[root.cat-selected].id); }
+        confirm => {
+            if root.cat-delete-pending {
+                root.cat-delete-confirm();
+            } else {
+                root.cat-merge-confirm();
+            }
+        }
+        cancel-confirm => { root.cat-merge-cancel(); }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "NAME"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            InputField {
+                text <=> root.cat-edit-name;
+                placeholder: "Housing:Parking";
+                init => { self.focus-input(); }
+                accepted(t) => {
+                    if root.cat-selected >= 0 {
+                        root.cat-rename(root.cat-rows[root.cat-selected].id, t);
+                    } else {
+                        root.cat-add(t);
                     }
-                }
-                if root.edit-new: VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                    ComboBox { model: root.edit-accounts; current-index <=> root.edit-account-index; }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "DATE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                        InputField { width: 160px; text <=> root.edit-date; placeholder: "2026-11-18"; accepted(t) => { root.edit-save(); } }
-                    }
-                    VerticalLayout {
-                        spacing: 6px;
-                        Text { text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                        InputField { width: 160px; text <=> root.edit-amount; placeholder: "-12.34"; accepted(t) => { root.edit-save(); } }
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: "Negative is money out.";
-                        font-size: Theme.font-xs;
-                        color: Theme.text-faint;
-                        vertical-alignment: bottom;
-                        wrap: word-wrap;
-                    }
-                }
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                    edit-payee-field := InputField { text <=> root.edit-payee; accepted(t) => { root.edit-save(); } }
-                }
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "MEMO"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                    InputField { text <=> root.edit-memo; accepted(t) => { root.edit-save(); } }
-                }
-                if root.edit-note != "": Text { text: root.edit-note; font-size: Theme.font-xs; color: Theme.text-faint; wrap: word-wrap; }
-                if root.edit-message != "": Banner { text: root.edit-message; warning: true; }
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: end;
-                    GhostButton { text: "Cancel"; clicked => { root.edit-open = false; } }
-                    PrimaryButton { text: "Save"; clicked => { root.edit-save(); } }
                 }
             }
-            init => { edit-payee-field.focus-input(); }
         }
+    }
+
+    if root.acc-dialog-open: FormDialog {
+        title: root.acc-dialog-id >= 0 ? "Edit account" : "New account";
+        subtitle: root.acc-dialog-id >= 0
+            ? "Renaming keeps its transactions; imports that use the old name still land here."
+            : "Import a bank file into it, or add transactions on the Register.";
+        message: root.acc-dialog-message;
+        primary-text: root.acc-dialog-id >= 0 ? "Save" : "Add";
+        confirm-text: root.acc-merge-pending ? "Merge" : "";
+        close => { root.acc-dialog-close(); }
+        primary => {
+            if root.acc-dialog-id >= 0 {
+                root.acc-rename(root.acc-dialog-id, root.acc-edit-name);
+            } else {
+                root.acc-add(root.acc-edit-name);
+            }
+        }
+        confirm => { root.acc-merge-confirm(); }
+        cancel-confirm => { root.acc-edit(root.acc-dialog-id); }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "NAME"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            InputField {
+                text <=> root.acc-edit-name;
+                placeholder: "Chequing or Visa";
+                init => { self.focus-input(); }
+                accepted(t) => {
+                    if root.acc-dialog-id >= 0 {
+                        root.acc-rename(root.acc-dialog-id, t);
+                    } else {
+                        root.acc-add(t);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.edit-open: FormDialog {
+        title: root.edit-new ? "New transaction" : "Edit transaction";
+        subtitle: root.edit-about;
+        message: root.edit-message;
+        primary-text: root.edit-new ? "Add" : "Save";
+        panel-width: 560px;
+        close => { root.edit-open = false; }
+        primary => { root.edit-save(); }
+        init => { edit-payee-field.focus-input(); }
+        if root.edit-new: VerticalLayout {
+            spacing: 6px;
+            Text { text: "ACCOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            ComboBox { model: root.edit-accounts; current-index <=> root.edit-account-index; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "DATE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                InputField { width: 160px; text <=> root.edit-date; placeholder: "2026-11-18"; accepted(t) => { root.edit-save(); } }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                InputField { width: 160px; text <=> root.edit-amount; placeholder: "-12.34"; accepted(t) => { root.edit-save(); } }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Negative is money out.";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                vertical-alignment: bottom;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            edit-payee-field := InputField { text <=> root.edit-payee; accepted(t) => { root.edit-save(); } }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "MEMO"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            InputField { text <=> root.edit-memo; accepted(t) => { root.edit-save(); } }
+        }
+        if root.edit-note != "": Text { text: root.edit-note; font-size: Theme.font-xs; color: Theme.text-faint; wrap: word-wrap; }
     }
 
     if root.del-open: Rectangle {

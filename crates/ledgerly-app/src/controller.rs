@@ -58,6 +58,8 @@ pub struct AppState {
     pub link_pending: Option<(String, String, Vec<String>)>,
     /// The category the delete confirmation is about.
     pub delete_category: Option<i64>,
+    /// An account rename that would merge it into another: (id, from, new name, into).
+    pub account_merge: Option<(i64, String, String, String)>,
     /// The Split dialog's lines.
     pub parts: crate::parts_ui::PartsEdit,
 }
@@ -108,6 +110,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         edit_tx: None,
         link_pending: None,
         delete_category: None,
+        account_merge: None,
         parts: Default::default(),
     }));
     let app = AppWindow::new()?;
@@ -246,8 +249,26 @@ fn after_category_change(app: &AppWindow, st: &mut AppState, select: Option<i64>
     let name = select.and_then(|id| st.categories.get(id)).map(|c| c.name.clone()).unwrap_or_default();
     app.set_cat_edit_name(if row.is_some() { name.into() } else { "".into() });
     app.set_selected(-1);
-    app.set_cat_message(message.into());
+    app.set_cat_message("".into());
     app.set_cat_merge_pending(false);
+    // Done: the dialog closes and the toast says what changed. The budget lists categories too.
+    app.set_cat_dialog_open(false);
+    after_budget_change(app, st, Ok(String::new()));
+    if !message.is_empty() {
+        crate::notice::show(app, message.into());
+    }
+}
+
+/// Opens the New category dialog, from the Categories page or a group on the Budget.
+pub fn open_new_category(app: &AppWindow, st: &mut AppState, group: &str) {
+    st.categories.pending_merge = None;
+    st.delete_category = None;
+    app.set_cat_delete_pending(false);
+    app.set_cat_merge_pending(false);
+    app.set_cat_selected(-1);
+    app.set_cat_edit_name(if group.is_empty() { "".into() } else { format!("{group}:").into() });
+    app.set_cat_message("".into());
+    app.set_cat_dialog_open(true);
 }
 
 fn wire_register(app: &AppWindow, state: &Shared) {
@@ -570,7 +591,7 @@ fn wire_categories(app: &AppWindow, state: &Shared) {
                 };
                 after_category_change(&app, st, Some(id), message);
             }
-            Err(e) => app.set_cat_message(logged(format!("{e:#}")).into()),
+            Err(e) => crate::notice::show(&app, logged(format!("{e:#}")).into()),
         }
     });
 }
@@ -650,16 +671,79 @@ fn wire_accounts(app: &AppWindow, state: &Shared) {
         match new_account(st, &name) {
             Ok(got) => {
                 after_import(&app, st);
-                app.set_acc_adding(false);
-                app.set_acc_new_name("".into());
-                app.set_acc_message_warning(false);
-                app.set_acc_message(format!("Added \"{got}\". Import a bank file into it, or add transactions on the Register.").into());
+                app.set_acc_dialog_open(false);
+                crate::notice::show(&app, format!("Added \"{got}\". Import a bank file into it, or add transactions on the Register.").into());
             }
-            Err(text) => {
-                app.set_acc_message_warning(true);
-                app.set_acc_message(text.into());
-            }
+            Err(text) => app.set_acc_dialog_message(text.into()),
         }
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_edit(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        let Some(account) = st.accounts.get(i64::from(id)).cloned() else { return };
+        st.account_merge = None;
+        app.set_acc_merge_pending(false);
+        app.set_acc_dialog_id(id);
+        app.set_acc_edit_name(account.name.as_str().into());
+        app.set_acc_dialog_message("".into());
+        app.set_acc_dialog_open(true);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_rename(move |id, new_name| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let id = i64::from(id);
+        let old = st.accounts.get(id).map(|a| a.name.clone()).unwrap_or_default();
+        let new = new_name.trim().to_string();
+        if new.is_empty() {
+            return app.set_acc_dialog_message("Name the account first.".into());
+        }
+        match st.db.rename_account(id, &new, false) {
+            Ok(Rename::Done) => {
+                after_import(&app, st);
+                app.set_acc_dialog_open(false);
+                if old != new {
+                    crate::notice::show(&app, format!("Renamed \"{old}\" to \"{new}\". Imports that still say \"{old}\" will land here.").into());
+                }
+            }
+            Ok(Rename::WouldMerge { into_name, moving, .. }) => {
+                app.set_acc_dialog_message(
+                    format!("\"{into_name}\" already exists. Merge \"{old}\" ({}) into it? \"{old}\" disappears and becomes an old name of \"{into_name}\".", transactions(moving)).into(),
+                );
+                app.set_acc_merge_pending(true);
+                st.account_merge = Some((id, old, new, into_name));
+            }
+            Err(e) => app.set_acc_dialog_message(logged(format!("{e:#}")).into()),
+        }
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_merge_confirm(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let Some((id, from, new, into)) = st.account_merge.take() else { return };
+        app.set_acc_merge_pending(false);
+        match st.db.rename_account(id, &new, true) {
+            Ok(_) => {
+                after_import(&app, st);
+                app.set_acc_dialog_open(false);
+                crate::notice::show(&app, format!("Merged \"{from}\" into \"{into}\".").into());
+            }
+            Err(e) => app.set_acc_dialog_message(logged(format!("{e:#}")).into()),
+        }
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_dialog_close(move || {
+        let Some(app) = weak.upgrade() else { return };
+        s.borrow_mut().account_merge = None;
+        app.set_acc_merge_pending(false);
+        app.set_acc_dialog_open(false);
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
@@ -675,8 +759,7 @@ fn wire_accounts(app: &AppWindow, state: &Shared) {
             Err(e) => logged(format!("{e:#}")),
         };
         push_accounts(&app, st);
-        app.set_acc_message_warning(st.accounts.get(id).is_some_and(|a| a.archived != archived));
-        app.set_acc_message(message.into());
+        crate::notice::show(&app, message.into());
     });
 }
 
@@ -1187,46 +1270,17 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
-    ui.on_add_category_start(move |group| {
+    ui.on_new_category(move |group| {
         let Some(app) = weak.upgrade() else { return };
-        let mut st = s.borrow_mut();
-        st.budget.adding_to = Some(group.to_string());
-        st.budget.renaming = None;
-        push_budget(&app, &st);
-    });
-
-    let (weak, s) = (app.as_weak(), state.clone());
-    ui.on_add_category(move |group, name| {
-        let Some(app) = weak.upgrade() else { return };
-        let mut guard = s.borrow_mut();
-        let st = &mut *guard;
-        let full = format!("{}:{}", group.trim(), name.trim());
-        let result = st.db.add_category(&full).map(|_| format!("Added \"{}\" to {}. Type its plan in Planned.", name.trim(), group.trim()));
-        if result.is_ok() {
-            st.budget.adding_to = None;
-        }
-        after_structure_change(&app, st, result);
+        open_new_category(&app, &mut s.borrow_mut(), group.trim());
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
     ui.on_cancel_input(move || {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();
-        st.budget.adding_to = None;
         st.budget.renaming = None;
         push_budget(&app, &st);
-    });
-
-    let (weak, s) = (app.as_weak(), state.clone());
-    ui.on_add_group(move |name| {
-        let Some(app) = weak.upgrade() else { return };
-        let mut guard = s.borrow_mut();
-        let st = &mut *guard;
-        let result = st.db.add_group(&name).map(|g| format!("Added the group \"{g}\". Use + on it to add categories."));
-        if result.is_ok() {
-            app.global::<BudgetUi>().set_adding_group(false);
-        }
-        after_structure_change(&app, st, result);
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
@@ -1234,7 +1288,6 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();
         st.budget.renaming = Some(group.to_string());
-        st.budget.adding_to = None;
         push_budget(&app, &st);
     });
 

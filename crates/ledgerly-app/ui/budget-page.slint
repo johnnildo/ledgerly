@@ -1,6 +1,6 @@
 import { ListView, Switch, TextEdit } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, MenuButton, PrimaryButton } from "widgets.slint";
 
 // A summary card. tone: 0 plain, 1 good, 2 bad.
 export struct Stat {
@@ -50,8 +50,6 @@ export struct BudgetRow {
     bills: string,
     // Has a handle to drag it elsewhere.
     draggable: bool,
-    // The row where a new category's name is typed, under its group's header.
-    input: bool,
     // A group header being renamed.
     renaming: bool,
     // A group without any category, which can be removed.
@@ -106,7 +104,6 @@ export global BudgetUi {
     in property <string> message;
     in property <string> plan-this-year;
     in property <string> plan-next-year;
-    in-out property <bool> adding-group;
 
     // The side panel: a category (id > 0), Uncategorised (id 0 with is-month false) or the month note.
     in-out property <bool> detail-open;
@@ -145,10 +142,9 @@ export global BudgetUi {
     callback year-cell-clicked(int, int);
     // A row was dragged by its handle: which row, and how far (down is positive).
     callback dropped(int, length);
-    callback add-category-start(string);
-    callback add-category(string, string);
+    // The New category dialog, with the group filled in ("" from the page's button).
+    callback new-category(string);
     callback cancel-input();
-    callback add-group(string);
     callback rename-group-start(string);
     callback rename-group(string, string);
     callback remove-group(string);
@@ -347,12 +343,12 @@ component LineRow inherits Rectangle {
         height: root.height;
         border-radius: root.dragging ? 6px : 0px;
         background: root.dragging ? Theme.surface
-            : (r.is-group ? Theme.surface-alt : (root.hovered && !r.input ? Theme.hover : transparent));
+            : (r.is-group ? Theme.surface-alt : (root.hovered ? Theme.hover : transparent));
         drop-shadow-blur: root.dragging ? 14px : 0px;
         drop-shadow-color: #00000060;
 
         row-touch := TouchArea {
-            enabled: !r.input && !r.renaming;
+            enabled: !r.renaming;
             mouse-cursor: r.is-group ? MouseCursor.default : MouseCursor.pointer;
             clicked => {
                 if !r.is-group {
@@ -364,22 +360,6 @@ component LineRow inherits Rectangle {
                     BudgetUi.rename-group-start(r.group);
                 }
             }
-        }
-
-        if r.input: HorizontalLayout {
-            padding-left: 36px;
-            padding-right: 20px;
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                InputField {
-                    placeholder: "New category in " + r.group + ", then Enter";
-                    init => { self.focus-input(); }
-                    accepted(text) => { BudgetUi.add-category(r.group, text); }
-                }
-            }
-            VerticalLayout { alignment: center; GhostButton { text: "Cancel"; clicked => { BudgetUi.cancel-input(); } } }
         }
 
         if r.renaming: HorizontalLayout {
@@ -398,7 +378,7 @@ component LineRow inherits Rectangle {
             VerticalLayout { alignment: center; GhostButton { text: "Cancel"; clicked => { BudgetUi.cancel-input(); } } }
         }
 
-        if !r.input && !r.renaming: HorizontalLayout {
+        if !r.renaming: HorizontalLayout {
             padding-right: 20px;
             spacing: root.gap;
             HorizontalLayout {
@@ -448,7 +428,7 @@ component LineRow inherits Rectangle {
                 }
                 if r.is-group && r.group != "" && root.hovered: VerticalLayout {
                     alignment: center;
-                    IconButton { icon: Icons.plus; clicked => { BudgetUi.add-category-start(r.group); } }
+                    IconButton { icon: Icons.plus; clicked => { BudgetUi.new-category(r.group); } }
                 }
                 if r.removable: VerticalLayout {
                     alignment: center;
@@ -570,7 +550,7 @@ component LineRow inherits Rectangle {
         x: 0;
         width: r.is-group ? 30px : 46px;
         height: root.height;
-        enabled: r.draggable && !r.input && !r.renaming;
+        enabled: r.draggable && !r.renaming;
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.grab;
         moved => {
             if self.pressed {
@@ -643,9 +623,9 @@ export component BudgetPage inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 96px;
+                width: plan-button.width;
                 height: 36px;
-                PrimaryButton {
+                plan-button := MenuButton {
                     text: "Plan";
                     icon: Icons.wand;
                     clicked => { plan-menu.show(); }
@@ -687,6 +667,10 @@ export component BudgetPage inherits VerticalLayout {
                     }
                 }
             }
+        }
+        VerticalLayout {
+            alignment: center;
+            PrimaryButton { text: "New category"; icon: Icons.plus; clicked => { BudgetUi.new-category(""); } }
         }
     }
 
@@ -804,24 +788,9 @@ export component BudgetPage inherits VerticalLayout {
                 padding-left: 16px;
                 padding-right: 20px;
                 spacing: 10px;
-                if !BudgetUi.adding-group: GhostButton {
-                    text: "+ New group";
-                    min-width: 110px;
-                    clicked => { BudgetUi.adding-group = true; }
-                }
-                if BudgetUi.adding-group: InputField {
-                    width: 280px;
-                    placeholder: "Group name, then Enter";
-                    init => { self.focus-input(); }
-                    accepted(text) => { BudgetUi.add-group(text); }
-                }
-                if BudgetUi.adding-group: GhostButton {
-                    text: "Cancel";
-                    clicked => { BudgetUi.adding-group = false; }
-                }
                 Text {
                     horizontal-stretch: 1;
-                    text: "Drag a row by the handle at its left to reorder it or move it to another group. Double-click a group to rename it; + on a group adds a category.";
+                    text: "Drag a row by the handle at its left to reorder it or move it to another group. Double-click a group to rename it; + on a group adds a category to it. A new group starts with its first category: New category, then Group:Name.";
                     font-size: Theme.font-xs;
                     color: Theme.text-faint;
                     wrap: word-wrap;

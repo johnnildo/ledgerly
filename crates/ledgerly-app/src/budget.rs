@@ -27,8 +27,6 @@ pub struct Budget {
     /// How many month blocks fit the window.
     pub fit: usize,
     pub detail: Option<Detail>,
-    /// The group whose new category is being typed.
-    pub adding_to: Option<String>,
     /// The group being renamed.
     pub renaming: Option<String>,
     /// The rows on screen, to work out where a dragged row lands.
@@ -162,7 +160,6 @@ impl Budget {
             years_view: false,
             fit: 3,
             detail: None,
-            adding_to: None,
             renaming: None,
             rows: RefCell::new(Vec::new()),
         }
@@ -418,9 +415,6 @@ impl Budget {
                     ..BudgetRow::default()
                 });
             }
-            if s.place.0 == 1 && self.adding_to.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(&s.key)) {
-                rows.push(BudgetRow { input: true, group: s.key.as_str().into(), id: -1, ..BudgetRow::default() });
-            }
             for &i in &s.members {
                 let mut r = self.row(&lines[i], self.month, today, planned_month);
                 if blocks {
@@ -469,7 +463,7 @@ impl Budget {
             Last,
             Near(i64),
         }
-        let (group, at) = if target.is_group || target.input {
+        let (group, at) = if target.is_group {
             if down {
                 (target.group.to_string(), At::First)
             } else {

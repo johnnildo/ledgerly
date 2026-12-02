@@ -491,3 +491,27 @@ export component Banner inherits Rectangle {
         @children
     }
 }
+
+// A button for what cannot be undone: delete, merge.
+export component DangerButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+
+    height: 36px;
+    min-width: 84px;
+    preferred-width: label.preferred-width + 28px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.negative.darker(0.15) : Theme.negative;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-md;
+        font-weight: 600;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

@@ -207,41 +207,14 @@ export component BillsPage inherits VerticalLayout {
     }
 }
 
-// Adds or changes one bill.
-export component BillEditor inherits Rectangle {
-    callback close;
-    background: Theme.surface;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #00000040;
+// The fields of one bill, inside the New / Edit bill dialog (the window's FormDialog).
+export component BillFields inherits VerticalLayout {
+    spacing: 14px;
 
     public function focus-panel() {
         name.focus-input();
     }
 
-    TouchArea { }
-    FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
-            }
-            reject
-        }
-    }
-
-    VerticalLayout {
-        padding: 22px;
-        spacing: 14px;
-        HorizontalLayout {
-            Text {
-                horizontal-stretch: 1;
-                text: BillsUi.edit-id < 0 ? "New bill" : "Edit bill";
-                font-size: Theme.font-lg;
-                font-weight: 700;
-                color: Theme.text;
-            }
-            IconButton { icon: Icons.close; clicked => { root.close(); } }
-        }
         Field {
             label: "NAME";
             name := InputField { text <=> BillsUi.e-name; placeholder: "Mortgage, Paycheque, Hydro…"; }
@@ -389,14 +362,4 @@ export component BillEditor inherits Rectangle {
                 }
             }
         }
-        if BillsUi.e-message != "": Banner { text: BillsUi.e-message; warning: true; }
-        HorizontalLayout {
-            spacing: 10px;
-            if BillsUi.edit-id >= 0: GhostButton { text: "Delete"; clicked => { BillsUi.delete(); } }
-            Rectangle { horizontal-stretch: 1; }
-            GhostButton { text: "Cancel"; clicked => { root.close(); } }
-            PrimaryButton { text: "Save"; clicked => { BillsUi.save(); } }
-        }
-        if BillsUi.e-kind != 1: Rectangle { vertical-stretch: 1; }
-    }
 }

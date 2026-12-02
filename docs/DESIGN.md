@@ -11,7 +11,14 @@ How the pieces fit, and the rules the code keeps.
   they only add rows, correct amounts the source changed, and remove rows the source deleted.
 - **Locations follow XDG**: data in `$XDG_DATA_HOME/ledgerly`, settings in
   `$XDG_CONFIG_HOME/ledgerly`, cache in `$XDG_CACHE_HOME/ledgerly`, resolved with the
-  `directories` crate.
+  `directories` crate. The log is in `$XDG_STATE_HOME/ledgerly` (each system's own log folder
+  on macOS and Windows).
+- **Adding and changing things works the same on every page.** One primary "New …" button at
+  the top right of the page; clicking a row edits it. New and Edit share one dialog
+  (`ui/form-dialog.slint`): the fields, Delete… on the left when there is something to delete,
+  Cancel and Add (new) or Save (edit) on the right. Enter in a field adds or saves, Esc and ×
+  close. What is wrong shows inside the dialog; a delete or merge is confirmed there, with a
+  red button; when it is done the dialog closes and a toast says what changed.
 
 ## Workspace
 
