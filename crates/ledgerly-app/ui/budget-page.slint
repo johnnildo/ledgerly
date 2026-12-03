@@ -24,6 +24,8 @@ export struct MonthCell {
 // field where a new category's name is typed.
 export struct BudgetRow {
     is-group: bool,
+    // A section header over the groups: 1 money in, 2 money out.
+    section: int,
     id: int,
     name: string,
     // The group the line belongs to (or heads); "" for Income and Uncategorised.
@@ -68,6 +70,7 @@ export struct YearCell {
 
 // kind: 0 category, 1 group header, 2 total line (Income, Expenses, Net).
 export struct YearRow {
+    // 0 a category, 1 a group, 2 a total, 3 the "Money in" label, 4 the "Money out" label.
     kind: int,
     id: int,
     name: string,
@@ -343,7 +346,8 @@ component LineRow inherits Rectangle {
         height: root.height;
         border-radius: root.dragging ? 6px : 0px;
         background: root.dragging ? Theme.surface
-            : (r.is-group ? Theme.surface-alt : (root.hovered ? Theme.hover : transparent));
+            : (r.section == 1 ? Theme.positive.with-alpha(0.10) : (r.section == 2 ? Theme.negative.with-alpha(0.08)
+            : (r.is-group ? Theme.surface-alt : (root.hovered ? Theme.hover : transparent))));
         drop-shadow-blur: root.dragging ? 14px : 0px;
         drop-shadow-color: #00000060;
 
@@ -399,7 +403,14 @@ component LineRow inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
-                    Text {
+                    if r.section != 0: Text {
+                        text: r.section == 1 ? "↓  MONEY IN" : "↑  MONEY OUT";
+                        font-size: Theme.font-sm;
+                        font-weight: 750;
+                        letter-spacing: 0.8px;
+                        color: r.section == 1 ? Theme.positive : Theme.negative;
+                    }
+                    if r.section == 0: Text {
                         text: r.name;
                         font-size: Theme.font-md;
                         font-weight: r.is-group ? 700 : 550;
@@ -460,7 +471,7 @@ component LineRow inherits Rectangle {
                 text: r.actual;
                 font-size: Theme.font-md;
                 font-weight: r.is-group ? 650 : 500;
-                color: r.is-group ? Theme.text-muted : Theme.text;
+                color: r.income || r.section == 1 ? Theme.positive : (r.is-group ? Theme.text-muted : Theme.text);
                 horizontal-alignment: right;
                 vertical-alignment: center;
             }
@@ -521,7 +532,7 @@ component LineRow inherits Rectangle {
                             text: c.actual;
                             font-size: Theme.font-sm;
                             font-weight: r.is-group ? 650 : 500;
-                            color: r.is-group ? Theme.text-muted : Theme.text;
+                            color: r.income || r.section == 1 ? Theme.positive : (r.is-group ? Theme.text-muted : Theme.text);
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
@@ -820,8 +831,9 @@ export component BudgetPage inherits VerticalLayout {
             ListView {
                 vertical-stretch: 1;
                 for r in BudgetUi.year-rows: Rectangle {
-                    height: r.kind == 1 ? 34px : 40px;
-                    background: r.kind == 1 ? Theme.surface-alt : (r.kind == 2 ? Theme.info-soft : transparent);
+                    height: r.kind == 1 ? 34px : (r.kind >= 3 ? 32px : 40px);
+                    background: r.kind == 1 ? Theme.surface-alt : (r.kind == 2 ? Theme.info-soft
+                        : (r.kind == 3 ? Theme.positive.with-alpha(0.10) : (r.kind == 4 ? Theme.negative.with-alpha(0.08) : transparent)));
                     HorizontalLayout {
                         padding-left: r.kind == 0 ? 32px : 20px;
                         padding-right: 20px;
@@ -829,9 +841,10 @@ export component BudgetPage inherits VerticalLayout {
                         Text {
                             width: r.kind == 0 ? 184px : 196px;
                             text: r.name;
-                            font-size: r.kind == 0 ? Theme.font-sm : Theme.font-md;
-                            font-weight: r.kind == 0 ? 500 : 700;
-                            color: Theme.text;
+                            font-size: r.kind == 0 || r.kind >= 3 ? Theme.font-sm : Theme.font-md;
+                            font-weight: r.kind == 0 ? 500 : (r.kind >= 3 ? 750 : 700);
+                            letter-spacing: r.kind >= 3 ? 0.8px : 0px;
+                            color: r.kind == 3 ? Theme.positive : (r.kind == 4 ? Theme.negative : Theme.text);
                             overflow: elide;
                             vertical-alignment: center;
                         }
