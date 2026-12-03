@@ -59,7 +59,8 @@ pub trait Api {
     fn create(&self, new: &NewExpense) -> Result<Value>;
 }
 
-/// An expense to create: you paid `cost`; `their_share` is what the others owe.
+/// An expense to create: `payer` paid `cost`; `their_share` is what the `others` owe them,
+/// divided evenly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewExpense {
     pub group_id: i64,
@@ -67,7 +68,7 @@ pub struct NewExpense {
     pub cost_cents: i64,
     pub their_share_cents: i64,
     pub date: NaiveDate,
-    pub me: i64,
+    pub payer: i64,
     pub others: Vec<i64>,
 }
 
@@ -122,6 +123,8 @@ const SENT_KEY: &str = "splitwise.payment_sent";
 const RECEIVED_KEY: &str = "splitwise.payment_received";
 /// "<user id>\t<first name>"; absent when the books are the key owner's.
 const BOOKS_KEY: &str = "splitwise.books_of";
+/// The Splitwise user id last picked as "Paid by" in the Split dialog.
+const PAYER_KEY: &str = "splitwise.last_payer";
 
 /// An expense as it concerns user `me`; None when they are not in it.
 pub fn entry(e: &Value, me: i64, labels: &PaymentLabels) -> Option<Entry> {
@@ -251,8 +254,8 @@ impl Api for Http {
     }
 }
 
-/// The form Splitwise's create_expense takes: you paid it all; your share is the rest after
-/// theirs, which is divided evenly among the others.
+/// The form Splitwise's create_expense takes: the payer paid it all; their share is the rest
+/// after the others', which is divided evenly among them.
 pub fn expense_form(new: &NewExpense) -> Vec<(String, String)> {
     let mut f = vec![
         ("cost".to_string(), money(new.cost_cents)),
@@ -260,7 +263,7 @@ pub fn expense_form(new: &NewExpense) -> Vec<(String, String)> {
         ("date".into(), format!("{}T12:00:00Z", new.date)),
         ("group_id".into(), new.group_id.to_string()),
         ("currency_code".into(), "CAD".into()),
-        ("users__0__user_id".into(), new.me.to_string()),
+        ("users__0__user_id".into(), new.payer.to_string()),
         ("users__0__paid_share".into(), money(new.cost_cents)),
         ("users__0__owed_share".into(), money(new.cost_cents - new.their_share_cents)),
     ];
@@ -300,11 +303,31 @@ impl Db {
         }))
     }
 
+    /// Saves whose books these are. A change forgets the last payer, so the Split dialog starts
+    /// on the new person.
     pub fn set_splitwise_books_of(&self, who: Option<(i64, &str)>) -> Result<()> {
+        if self.splitwise_books_of()?.map(|(id, _)| id) != who.map(|(id, _)| id) {
+            self.set_splitwise_last_payer(None)?;
+        }
         match who {
             Some((id, name)) => self.set_setting(BOOKS_KEY, &format!("{id}\t{}", name.trim())),
             None => {
                 self.conn.execute("DELETE FROM settings WHERE key = ?1", params![BOOKS_KEY])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Who was last picked as "Paid by" when splitting.
+    pub fn splitwise_last_payer(&self) -> Result<Option<i64>> {
+        Ok(self.setting(PAYER_KEY)?.and_then(|v| v.parse().ok()))
+    }
+
+    pub fn set_splitwise_last_payer(&self, payer: Option<i64>) -> Result<()> {
+        match payer {
+            Some(id) => self.set_setting(PAYER_KEY, &id.to_string()),
+            None => {
+                self.conn.execute("DELETE FROM settings WHERE key = ?1", params![PAYER_KEY])?;
                 Ok(())
             }
         }
@@ -484,14 +507,30 @@ mod tests {
     fn expense_form_splits_the_rest_evenly() {
         let new = NewExpense {
             group_id: 7, description: "Costco".into(), cost_cents: 10_001, their_share_cents: 5_001,
-            date: NaiveDate::from_ymd_opt(2026, 11, 18).unwrap(), me: 1, others: vec![2],
+            date: NaiveDate::from_ymd_opt(2026, 11, 18).unwrap(), payer: 1, others: vec![2],
         };
         let f: HashMap<String, String> = expense_form(&new).into_iter().collect();
         assert_eq!((f["cost"].as_str(), f["users__0__owed_share"].as_str(), f["users__1__owed_share"].as_str()), ("100.01", "50.00", "50.01"));
         assert_eq!(f["date"], "2026-11-18T12:00:00Z");
-        let three = NewExpense { others: vec![2, 3], their_share_cents: 101, ..new };
+        let three = NewExpense { others: vec![2, 3], their_share_cents: 101, ..new.clone() };
         let f: HashMap<String, String> = expense_form(&three).into_iter().collect();
         assert_eq!((f["users__1__owed_share"].as_str(), f["users__2__owed_share"].as_str()), ("0.51", "0.50"));
+        // Someone else paid: they come first, and the user owes their share.
+        let theirs = NewExpense { payer: 2, others: vec![1], their_share_cents: 4_000, ..new };
+        let f: HashMap<String, String> = expense_form(&theirs).into_iter().collect();
+        assert_eq!((f["users__0__user_id"].as_str(), f["users__0__paid_share"].as_str(), f["users__0__owed_share"].as_str()), ("2", "100.01", "60.01"));
+        assert_eq!((f["users__1__user_id"].as_str(), f["users__1__paid_share"].as_str(), f["users__1__owed_share"].as_str()), ("1", "0.00", "40.00"));
+    }
+
+    #[test]
+    fn the_last_payer_is_kept_until_the_books_change_hands() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.splitwise_last_payer().unwrap(), None);
+        db.set_splitwise_last_payer(Some(2)).unwrap();
+        db.set_splitwise_books_of(None).unwrap();
+        assert_eq!(db.splitwise_last_payer().unwrap(), Some(2), "saving the same person keeps it");
+        db.set_splitwise_books_of(Some((2, "Casey"))).unwrap();
+        assert_eq!(db.splitwise_last_payer().unwrap(), None, "someone else's books start from them");
     }
 
     #[test]

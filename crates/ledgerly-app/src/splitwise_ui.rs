@@ -42,6 +42,12 @@ pub struct SwState {
     /// The transactions being split (one expense for all of them) and the groups offered.
     pub split_txs: Vec<Tx>,
     pub split_groups: Vec<GroupLink>,
+    /// The members of the group picked in the Split dialog, these books' owner first: the
+    /// choices for "Paid by". `split_me` is that owner.
+    pub split_members: Vec<(i64, String)>,
+    pub split_me: i64,
+    /// Each group's members as Splitwise last said, fetched when first needed.
+    pub members: HashMap<i64, Vec<(i64, String)>>,
     /// The Settings page has changes not saved yet.
     pub dirty: bool,
 }
@@ -82,7 +88,7 @@ fn share_cents(text: &str, cost: i64) -> Result<i64> {
         None => ledgerly_core::money::parse_cents(&t).with_context(|| format!("\"{t}\" is not an amount"))?.abs(),
     };
     if share <= 0 || share > cost {
-        bail!("They can owe from 0.01 up to {} (100%).", plain(cost));
+        bail!("What is owed can be from 0.01 up to {} (100%).", plain(cost));
     }
     Ok(share)
 }
@@ -139,7 +145,7 @@ fn check_member(st: &AppState, group: &splitwise::Group, me: i64) -> Result<()> 
         return Ok(());
     }
     let who = st.db.splitwise_books_of()?.map_or_else(|| "The key's owner".to_string(), |(_, n)| n);
-    bail!("{who} is not in \"{}\": pick whose books these are in Settings, or stop importing that group.", group.name)
+    bail!("{who} is not in \"{}\": pick who you are in Settings, or stop importing that group.", group.name)
 }
 
 /// The date imports start from; empty for all of history.
@@ -222,9 +228,9 @@ fn push_people(app: &AppWindow, st: &AppState) {
     let index = sw.books_of.as_ref().and_then(|b| people.iter().position(|(id, _)| *id == b.0)).map_or(0, |i| i as i32 + 1);
     let owner_name = sw.owner_name.clone().unwrap_or_else(|| "the key owner".into());
     let note = match &sw.books_of {
-        Some((_, n)) => format!("The key is {owner_name}'s. Splits you share are recorded as paid by {n}, and balances show {n}'s side."),
+        Some((_, n)) => format!("The key is {owner_name}'s. Balances show {n}'s side, and when splitting, Paid by starts on {n}."),
         None if sw.people.is_empty() => "Load groups to list the people in them. Someone using your key with their own Ledgerly picks themselves here.".to_string(),
-        None => "Someone using your key with their own Ledgerly picks themselves here: their splits are recorded as paid by them, and balances show their side.".to_string(),
+        None => "Someone using your key with their own Ledgerly picks themselves here, so balances show their side and Paid by starts on them.".to_string(),
     };
     let ui = app.global::<SettingsUi>();
     // A new model resets the ComboBox's choice, so only when the names changed.
@@ -295,6 +301,7 @@ pub fn save_key(app: &AppWindow, st: &mut AppState, key: &str) {
             st.splitwise.api = None;
             st.splitwise.key_owner = None;
             st.splitwise.people.clear();
+            st.splitwise.members.clear();
             st.splitwise.owner_name = None;
             let ui = app.global::<SettingsUi>();
             ui.set_key("".into());
@@ -311,6 +318,7 @@ pub fn connect(app: &AppWindow, st: &mut AppState) {
         Ok(g) => g,
         Err(e) => return settings_message(app, logged(format!("Could not reach Splitwise: {e:#}")), true),
     };
+    st.splitwise.members = groups.iter().map(|g| (g.id, g.members.clone())).collect();
     let mut people: Vec<(i64, String)> = Vec::new();
     for (id, name) in groups.iter().flat_map(|g| g.members.iter()) {
         if *id == owner {
@@ -582,8 +590,98 @@ pub fn split_start_many(app: &AppWindow, st: &mut AppState, txs: Vec<Tx>) {
     ui.set_message("".into());
     st.splitwise.split_txs = txs;
     st.splitwise.split_groups = groups;
+    if let Err(e) = push_payers(app, st, None) {
+        return refuse(logged(format!("Could not reach Splitwise: {e:#}")));
+    }
     share_edited(app, st, "50%");
     ui.set_open(true);
+}
+
+/// A group's members, from Splitwise the first time.
+fn group_members(st: &mut AppState, group_id: i64) -> Result<Vec<(i64, String)>> {
+    if let Some(m) = st.splitwise.members.get(&group_id) {
+        return Ok(m.clone());
+    }
+    for g in api(st)?.groups()? {
+        st.splitwise.members.insert(g.id, g.members);
+    }
+    st.splitwise.members.get(&group_id).cloned().ok_or_else(|| anyhow!("Splitwise has no such group any more"))
+}
+
+/// Fills "Paid by" with the picked group's members. It starts on `keep` when they are in the
+/// group, else on whoever was picked last time, else on these books' owner.
+fn push_payers(app: &AppWindow, st: &mut AppState, keep: Option<i64>) -> Result<()> {
+    let ui = app.global::<SplitUi>();
+    let link = st.splitwise.split_groups.get(ui.get_group_index().max(0) as usize).cloned().ok_or_else(|| anyhow!("pick a group"))?;
+    let me = me(st)?;
+    let mut members = group_members(st, link.group_id)?;
+    if !members.iter().any(|(id, _)| *id == me) {
+        bail!("you are not in \"{}\"", link.name);
+    }
+    members.sort_by_key(|(id, _)| *id != me);
+    let last = st.db.splitwise_last_payer().ok().flatten();
+    let pick = [keep, last].into_iter().flatten().find(|p| members.iter().any(|(id, _)| id == p)).unwrap_or(me);
+    let names: Vec<SharedString> = members.iter().map(|(id, n)| SharedString::from(if *id == me { format!("{n} (you)") } else { n.clone() })).collect();
+    ui.set_payers(ModelRc::new(VecModel::from(names)));
+    ui.set_payer_index(members.iter().position(|(id, _)| *id == pick).unwrap_or(0) as i32);
+    st.splitwise.split_members = members;
+    st.splitwise.split_me = me;
+    push_payer_labels(app, st);
+    Ok(())
+}
+
+/// A Splitwise user: id and first name.
+type Person = (i64, String);
+
+/// The payer picked in the Split dialog, and everyone else in the group: who owes them.
+fn payer_and_debtors(st: &AppState, index: usize) -> Option<(Person, Vec<Person>)> {
+    let members = &st.splitwise.split_members;
+    let payer = members.get(index)?.clone();
+    Some((payer.clone(), members.iter().filter(|(id, _)| *id != payer.0).cloned().collect()))
+}
+
+/// "Casey owes", "you owe", "you and Jordan owe", with the books' owner as "you".
+fn owe_phrase(st: &AppState, debtors: &[(i64, String)]) -> (String, &'static str) {
+    let me = st.splitwise.split_me;
+    let names = crate::controller::and_list(debtors.iter().map(|(id, n)| if *id == me { "you".to_string() } else { n.clone() }));
+    let verb = if debtors.len() == 1 && debtors[0].0 != me { "owes" } else { "owe" };
+    (names, verb)
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The share field's label, the "all" button and the note, for the payer picked.
+fn push_payer_labels(app: &AppWindow, st: &AppState) {
+    let ui = app.global::<SplitUi>();
+    let Some(((payer, payer_name), debtors)) = payer_and_debtors(st, ui.get_payer_index().max(0) as usize) else { return };
+    let me = st.splitwise.split_me;
+    let (names, verb) = owe_phrase(st, &debtors);
+    ui.set_owe_label(format!("{} {verb} · an amount or a percentage", names).to_uppercase().into());
+    ui.set_all_text(format!("{} {verb} it all", capital(&names)).into());
+    if payer == me {
+        ui.set_note(format!("You paid it all; {names} {verb} the amount above. The date starts as today, so the expense shows at the top of the list. Its row in Ledgerly says which transactions it came from.").into());
+        ui.set_note_warning(false);
+    } else {
+        let accounts = crate::controller::and_list(st.splitwise.split_txs.iter().map(|t| t.account.clone()));
+        ui.set_note(format!("{payer_name} paid, but {accounts} is in your books: Ledgerly counts the spending there and again as what you owe {payer_name}. Right for an account you share; otherwise pick yourself.").into());
+        ui.set_note_warning(true);
+    }
+}
+
+pub fn group_picked(app: &AppWindow, st: &mut AppState) {
+    let ui = app.global::<SplitUi>();
+    let keep = st.splitwise.split_members.get(ui.get_payer_index().max(0) as usize).map(|(id, _)| *id);
+    match push_payers(app, st, keep) {
+        Ok(()) => ui.set_message("".into()),
+        Err(e) => ui.set_message(logged(format!("{e:#}")).into()),
+    }
+}
+
+pub fn payer_picked(app: &AppWindow, st: &AppState) {
+    push_payer_labels(app, st);
 }
 
 /// The expense's description to start from: the payee, or the payees.
@@ -616,7 +714,7 @@ fn main_category(txs: &[Tx]) -> String {
 
 pub fn split_create(app: &AppWindow, st: &mut AppState) {
     let ui = app.global::<SplitUi>();
-    match create(st, ui.get_group_index().max(0) as usize, ui.get_description().trim(), ui.get_their_share().as_str(), ui.get_date().trim()) {
+    match create(st, ui.get_group_index().max(0) as usize, ui.get_payer_index().max(0) as usize, ui.get_description().trim(), ui.get_their_share().as_str(), ui.get_date().trim()) {
         Ok(message) => {
             ui.set_open(false);
             let many = st.splitwise.split_txs.len() > 1;
@@ -631,7 +729,7 @@ pub fn split_create(app: &AppWindow, st: &mut AppState) {
     }
 }
 
-fn create(st: &mut AppState, group_index: usize, description: &str, share_text: &str, date_text: &str) -> Result<String> {
+fn create(st: &mut AppState, group_index: usize, payer_index: usize, description: &str, share_text: &str, date_text: &str) -> Result<String> {
     let txs = st.splitwise.split_txs.clone();
     let cost = split_cost(&txs).ok_or_else(|| anyhow!("no transaction to split"))?;
     let link = st.splitwise.split_groups.get(group_index).cloned().ok_or_else(|| anyhow!("pick a group"))?;
@@ -644,8 +742,12 @@ fn create(st: &mut AppState, group_index: usize, description: &str, share_text: 
     let api = api(st)?;
     let group = api.groups()?.into_iter().find(|g| g.id == link.group_id).ok_or_else(|| anyhow!("Splitwise has no group \"{}\" any more", link.name))?;
     check_member(st, &group, me)?;
-    let others = group.others(me);
-    if others.is_empty() {
+    let ((payer, payer_name), _) = payer_and_debtors(st, payer_index).ok_or_else(|| anyhow!("pick who paid"))?;
+    if !group.has(payer) {
+        bail!("{payer_name} is not in \"{}\" any more.", link.name);
+    }
+    let debtors = group.others(payer);
+    if debtors.is_empty() {
         bail!("\"{}\" has nobody else in it.", link.name);
     }
     let new = NewExpense {
@@ -654,8 +756,8 @@ fn create(st: &mut AppState, group_index: usize, description: &str, share_text: 
         cost_cents: cost,
         their_share_cents: share,
         date,
-        me,
-        others: others.iter().map(|(id, _)| *id).collect(),
+        payer,
+        others: debtors.iter().map(|(id, _)| *id).collect(),
     };
     let created = api.create(&new)?;
     let entry = splitwise::entry(&created, me, &st.db.payment_labels()?).ok_or_else(|| anyhow!("Splitwise's answer did not include you"))?;
@@ -669,5 +771,8 @@ fn create(st: &mut AppState, group_index: usize, description: &str, share_text: 
         n => format!("Split from {}; {} and {} more", from[0], from[1], n - 2),
     };
     st.db.set_splitwise_memo(&link.account, &entry.id, &memo)?;
-    Ok(format!("Added to Splitwise ({}): {} owes {}. It is in {} too.", link.name, others[0].1, money(share).trim_start_matches('+'), link.account))
+    st.db.set_splitwise_last_payer(Some(payer))?;
+    let (names, verb) = owe_phrase(st, &debtors);
+    let whom = if payer == me { "you".to_string() } else { payer_name };
+    Ok(format!("Added to Splitwise ({}): {} {verb} {whom} {}. It is in {} too.", link.name, capital(&names), money(share).trim_start_matches('+'), link.account))
 }

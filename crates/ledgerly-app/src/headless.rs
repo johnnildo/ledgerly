@@ -502,6 +502,8 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(split.get_open() && split.get_message().contains("not a date"), "a bad date must be refused");
     split.set_date(chrono::Local::now().date_naive().to_string().into());
     split.set_message("".into());
+    ensure!(split.get_payers().row_count() == 2 && split.get_payer_index() == 0 && split.get_payers().row_data(0).is_some_and(|n| n.contains("(you)")), "Paid by should offer you first, picked");
+    ensure!(split.get_owe_label().starts_with("TESTER OWES") && split.get_all_text() == "Tester owes it all" && !split.get_note_warning(), "the labels when you paid: {} | {}", split.get_owe_label(), split.get_all_text());
     println!("06e split \"{}\" {}: they owe {} | render {}", tx.payee, tx.amount_cents, split.get_their_share(), ms(shot("06e-split.png")?));
     split.set_their_share("40%".into());
     split.invoke_share_edited("40%".into());
@@ -527,6 +529,28 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(imp.get_lines().row_count() == 0, "a second import found more");
     imp.invoke_skip();
     println!("   {}; again: nothing new", app.get_notice());
+
+    // Tester paid for a row: Alex owes Tester, with a warning that the row is in Alex's books;
+    // the next split starts on Tester.
+    app.set_page(0);
+    let before = tester().unwrap_or(0);
+    let half = state.borrow().register.tx_at(row).map(|t| (t.amount_cents.abs() as f64 / 2.0).round() as i64).context("row")?;
+    app.invoke_split_start(row as i32);
+    split.set_payer_index(1);
+    split.invoke_payer_picked();
+    ensure!(split.get_owe_label().starts_with("YOU OWE") && split.get_all_text() == "You owe it all" && split.get_note_warning(), "the labels when Tester paid: {} | {} | {}", split.get_owe_label(), split.get_all_text(), split.get_note());
+    println!("06e3 paid by Tester: {} | render {}", split.get_note(), ms(shot("06e3-split-paid-by-other.png")?));
+    split.set_their_share("50%".into());
+    split.invoke_create();
+    ensure!(!split.get_open(), "split paid by Tester failed: {}", split.get_message());
+    let payer = fake.made.borrow().last().map(|v| v["users"][0]["user_id"].as_i64());
+    ensure!(payer == Some(Some(FakeSplitwise::OTHER)), "the expense must be paid by Tester, got {payer:?}");
+    ensure!(tester() == Some(before - half), "Alex now owes Tester half: {:?}, was {before}", tester());
+    ensure!(app.get_notice().contains("You owe Tester"), "the notice: {}", app.get_notice());
+    println!("   {}", app.get_notice());
+    app.invoke_split_start(row as i32);
+    ensure!(split.get_payer_index() == 1, "Paid by should remember Tester");
+    split.set_open(false);
 
     // A key shared in a household: these books are Tester's, so a split is paid by Tester.
     app.set_page(7);
@@ -693,6 +717,7 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_filter_changed("".into());
     app.set_page(1);
     println!("07 categories page: render {} | {}", ms(shot("07-categories.png")?), app.get_cat_summary());
+    ensure!(app.get_cat_rows().iter().any(|r| r.name == "Income" && r.protected) && !app.get_cat_rows().iter().any(|r| r.protected && r.name != "Income"), "Income should be listed, built in");
     let groups: Vec<String> = app.get_cat_rows().iter().filter(|r| r.is_group).map(|r| r.name.to_string()).collect();
     ensure!(app.get_cat_rows().row_data(0).is_some_and(|r| r.is_group), "list must start with a parent header");
     ensure!(app.get_cat_rows().iter().all(|r| r.name != TRANSFER), "Transfer is built in and must not be listed");
@@ -1212,7 +1237,7 @@ impl ledgerly_core::splitwise::Api for FakeSplitwise {
         Ok(self.made.borrow().clone())
     }
     fn create(&self, new: &ledgerly_core::splitwise::NewExpense) -> Result<serde_json::Value> {
-        let v = self.expense(&new.description, &new.date.to_string(), new.their_share_cents, new.me);
+        let v = self.expense(&new.description, &new.date.to_string(), new.their_share_cents, new.payer);
         self.made.borrow_mut().push(v.clone());
         Ok(v)
     }

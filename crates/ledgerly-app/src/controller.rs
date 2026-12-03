@@ -2431,6 +2431,16 @@ fn wire_splitwise(app: &AppWindow, state: &Shared) {
         sw::share_edited(&app, &s.borrow(), &text);
     });
     let (weak, s) = (app.as_weak(), state.clone());
+    app.global::<crate::SplitUi>().on_group_picked(move || {
+        let Some(app) = weak.upgrade() else { return };
+        sw::group_picked(&app, &mut s.borrow_mut());
+    });
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.global::<crate::SplitUi>().on_payer_picked(move || {
+        let Some(app) = weak.upgrade() else { return };
+        sw::payer_picked(&app, &s.borrow());
+    });
+    let (weak, s) = (app.as_weak(), state.clone());
     app.global::<crate::SplitUi>().on_create(move || {
         let Some(app) = weak.upgrade() else { return };
         sw::split_create(&app, &mut s.borrow_mut());
