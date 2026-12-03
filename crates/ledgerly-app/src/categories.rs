@@ -118,6 +118,7 @@ impl Categories {
                 name: parent.into(),
                 count: transactions(total).into(),
                 archived: group.iter().all(|&i| all[i].archived),
+                protected: false,
             });
             for i in group {
                 let c = &all[i];
@@ -128,6 +129,7 @@ impl Categories {
                     name: split_name(&c.name).1.into(),
                     count: c.tx_count.to_string().into(),
                     archived: c.archived,
+                    protected: c.protected,
                 });
             }
         }

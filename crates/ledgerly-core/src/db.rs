@@ -233,6 +233,16 @@ pub const STARTING_BALANCE: &str = "Starting Balance";
 
 const BUILT_IN: [&str; 2] = [TRANSFER, STARTING_BALANCE];
 
+/// Money that comes in. Every database has it from the start, and it stays: it can hold
+/// others (Income:Salary) but cannot be renamed, archived or deleted. Unlike Transfer and
+/// Starting Balance it is part of the budget.
+pub const INCOME: &str = "Income";
+
+/// Categories every database has and keeps: the built-in ones and Income.
+pub fn is_protected(name: &str) -> bool {
+    is_built_in(name) || name.eq_ignore_ascii_case(INCOME)
+}
+
 pub fn is_built_in(name: &str) -> bool {
     BUILT_IN.iter().any(|b| name.eq_ignore_ascii_case(b))
 }
@@ -275,6 +285,8 @@ pub struct Category {
     pub archived: bool,
     pub tx_count: i64,
     pub built_in: bool,
+    /// Kept in every database: can't be renamed, archived or deleted (built in, or Income).
+    pub protected: bool,
 }
 
 /// A file attached to a transaction. `file` is relative to the attachments folder.
@@ -454,7 +466,7 @@ impl Db {
             t.commit()?;
             version += 1;
         }
-        for name in BUILT_IN {
+        for name in BUILT_IN.into_iter().chain([INCOME]) {
             conn.execute("INSERT OR IGNORE INTO categories (name) VALUES (?1)", params![name])?;
             conn.execute("UPDATE categories SET archived = 0 WHERE name = ?1", params![name])?;
         }
@@ -625,7 +637,7 @@ impl Db {
         )?;
         let rows = stmt.query_map([], |r| {
             let name: String = r.get(1)?;
-            Ok(Category { id: r.get(0)?, built_in: is_built_in(&name), name, archived: r.get(2)?, tx_count: r.get(3)? })
+            Ok(Category { id: r.get(0)?, built_in: is_built_in(&name), protected: is_protected(&name), name, archived: r.get(2)?, tx_count: r.get(3)? })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
@@ -941,6 +953,7 @@ impl Db {
             return Ok(Rename::Done);
         }
         ensure!(!is_built_in(&old_name), "\"{old_name}\" is built in and cannot be renamed");
+        ensure!(!old_name.eq_ignore_ascii_case(INCOME), "\"{INCOME}\" is built in and cannot be renamed; add others under it, like {INCOME}:Salary");
         ensure!(!is_built_in(&new_name), "\"{new_name}\" is built in; pick another name");
         let other = self
             .conn
@@ -998,7 +1011,7 @@ impl Db {
 
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<()> {
         let name = self.category_name(id)?;
-        ensure!(!(archived && is_built_in(&name)), "\"{name}\" is built in and cannot be archived");
+        ensure!(!(archived && is_protected(&name)), "\"{name}\" is built in and cannot be archived");
         let n = self.conn.execute("UPDATE categories SET archived = ?2 WHERE id = ?1", params![id, archived])?;
         ensure!(n == 1, "category {id} not found");
         Ok(())
@@ -1034,7 +1047,7 @@ impl Db {
     /// many transactions it had.
     pub fn delete_category(&mut self, id: i64) -> Result<usize> {
         let name = self.category_name(id)?;
-        ensure!(!is_built_in(&name) && !name.eq_ignore_ascii_case(SPLIT), "\"{name}\" is built in and cannot be deleted");
+        ensure!(!is_protected(&name) && !name.eq_ignore_ascii_case(SPLIT), "\"{name}\" is built in and cannot be deleted");
         let t = self.conn.transaction()?;
         let n = t.execute("UPDATE transactions SET category_id = NULL WHERE category_id = ?1", params![id])?;
         t.execute("UPDATE bills SET category_id = NULL WHERE category_id = ?1", params![id])?;
@@ -1290,6 +1303,24 @@ mod tests {
         db.conn.execute("UPDATE categories SET archived = 1 WHERE id = ?1", params![t.id]).unwrap();
         let reopened = Db::init(std::mem::replace(&mut db.conn, Connection::open_in_memory().unwrap())).unwrap();
         assert!(!cat(&reopened, TRANSFER).archived);
+    }
+
+    #[test]
+    fn income_is_kept_but_stays_in_the_budget() {
+        let mut db = Db::open_in_memory().unwrap();
+        let income = cat(&db, INCOME);
+        assert!(income.protected && !income.built_in && !income.archived, "a new database has Income, in the budget");
+        assert!(!is_non_budget(INCOME));
+        assert!(db.set_archived(income.id, true).is_err());
+        assert!(db.rename_category(income.id, "Salary", false).is_err());
+        assert!(db.delete_category(income.id).is_err());
+        // Others go under it, and a category can still be merged into it.
+        let salary = db.add_category("Income:Salary").unwrap();
+        assert!(db.delete_category(salary).is_ok());
+        let pay = db.add_category("Pay").unwrap();
+        assert!(db.rename_category(pay, "income", true).is_ok());
+        // Always money in, whatever kind was stored for it.
+        assert_eq!(crate::budget::kind_of(INCOME, "fixed"), crate::budget::Kind::Income);
     }
 
     #[test]

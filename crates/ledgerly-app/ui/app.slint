@@ -96,6 +96,8 @@ export struct CatRow {
     name: string,
     count: string,
     archived: bool,
+    // Built in (Income): can't be renamed, archived or deleted.
+    protected: bool,
 }
 
 export component AppWindow inherits Window {
@@ -1414,9 +1416,15 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         width: 100px;
                                         alignment: center;
-                                        GhostButton {
+                                        if !c.protected: GhostButton {
                                             text: c.archived ? "Unarchive" : "Archive";
                                             clicked => { root.cat-set-archived(c.id, !c.archived); }
+                                        }
+                                        if c.protected: Text {
+                                            text: "Built in";
+                                            font-size: Theme.font-sm;
+                                            color: Theme.text-faint;
+                                            horizontal-alignment: center;
                                         }
                                     }
                                 }
@@ -1931,12 +1939,14 @@ export component AppWindow inherits Window {
 
     if root.cat-dialog-open: FormDialog {
         title: root.cat-selected >= 0 ? "Edit category" : "New category";
-        subtitle: root.cat-selected >= 0
+        subtitle: root.cat-selected >= 0 && root.cat-rows[root.cat-selected].protected
+            ? "Built in: the money that comes in. It keeps its name; add others under it, like Income:Salary."
+            : root.cat-selected >= 0
             ? "Renaming keeps its transactions; imports that use the old name still land here."
             : "Group:Name puts it in a group, like Housing:Parking.";
         message: root.cat-message;
         primary-text: root.cat-selected >= 0 ? "Save" : "Add";
-        delete-text: root.cat-selected >= 0 ? "Delete…" : "";
+        delete-text: root.cat-selected >= 0 && !root.cat-rows[root.cat-selected].protected ? "Delete…" : "";
         confirm-text: root.cat-delete-pending ? "Delete" : (root.cat-merge-pending ? "Merge" : "");
         close => {
             root.cat-merge-cancel();

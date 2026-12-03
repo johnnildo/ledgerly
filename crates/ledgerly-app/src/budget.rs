@@ -8,6 +8,9 @@ use ledgerly_core::{BudgetData, Fill, Kind, Line, Month, Totals, Tx, UNCATEGORIS
 use slint::{ModelRc, VecModel};
 use std::cell::RefCell;
 
+/// How an amount is written: whole dollars, or with cents.
+type Fmt = fn(i64) -> String;
+
 /// What the side panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
@@ -362,42 +365,62 @@ impl Budget {
         segments.sort_by(|a, b| a.place.cmp(&b.place));
 
         let planned_month = !self.unplanned_month(self.month);
+        // A header's sums over some lines, for one period: planned, actual, left and its state.
+        let header = |members: &[usize], kind: Kind, p: Period| -> (String, String, String, i32) {
+            let (plan, actual, balance) = members.iter().fold((0, 0, 0), |(pl, a, b), &i| {
+                let l = self.period_line(lines[i].category_id, p, today);
+                (pl + shown(kind, l.plan), a + shown(kind, l.actual), b + l.balance())
+            });
+            let show = self.period_planned(p) && !members.is_empty();
+            let (money, signed_money): (Fmt, Fmt) =
+                if matches!(p, Period::Year(_)) { (whole, whole) } else { (amount, signed) };
+            (
+                if plan == 0 { String::new() } else { money(plan) },
+                if members.is_empty() || actual == 0 { String::new() } else { signed_money(actual) },
+                if show { signed_money(balance) } else { String::new() },
+                Self::left_state(kind, balance, p.last(), today, show),
+            )
+        };
+        let header_cells = |members: &[usize], kind: Kind| -> Vec<MonthCell> {
+            if !blocks {
+                return Vec::new();
+            }
+            periods
+                .iter()
+                .map(|&p| {
+                    let (plan, actual, left, left_state) = header(members, kind, p);
+                    MonthCell { plan: plan.into(), actual: actual.into(), left: left.into(), left_state, current: self.is_current(p) }
+                })
+                .collect()
+        };
         let mut rows = Vec::new();
+        // Money in, then money out, each under a header with its totals.
+        let mut section_shown = [false, false];
         for s in &segments {
             let kind = s.members.first().map_or(Kind::Expense, |&i| lines[i].kind);
+            let section = usize::from(kind != Kind::Income);
+            if !section_shown[section] {
+                section_shown[section] = true;
+                let members: Vec<usize> = (0..lines.len()).filter(|&i| usize::from(lines[i].kind != Kind::Income) == section).collect();
+                let (plan, actual, left, left_state) = header(&members, kind, Period::Month(self.month));
+                rows.push(BudgetRow {
+                    is_group: true,
+                    section: section as i32 + 1,
+                    id: -1,
+                    name: if section == 0 { "Money in".into() } else { "Money out".into() },
+                    plan: plan.into(),
+                    actual: actual.into(),
+                    left: left.into(),
+                    left_state,
+                    months: ModelRc::new(VecModel::from(header_cells(&members, kind))),
+                    ..BudgetRow::default()
+                });
+            }
             // "Income" holding only "Income" needs no header of its own.
             let redundant = s.members.len() == 1 && leaf(&lines[s.members[0]]) == s.title;
             if !redundant {
-                let sums = |p: Period| -> (i64, i64, i64) {
-                    s.members.iter().fold((0, 0, 0), |(pl, a, b), &i| {
-                        let l = self.period_line(lines[i].category_id, p, today);
-                        (pl + shown(kind, l.plan), a + shown(kind, l.actual), b + l.balance())
-                    })
-                };
-                let header = |p: Period| -> (String, String, String, i32) {
-                    let (plan, actual, balance) = sums(p);
-                    let show = self.period_planned(p) && !s.members.is_empty();
-                    let (money, signed_money): (fn(i64) -> String, fn(i64) -> String) =
-                        if matches!(p, Period::Year(_)) { (whole, whole) } else { (amount, signed) };
-                    (
-                        if plan == 0 { String::new() } else { money(plan) },
-                        if s.members.is_empty() || actual == 0 { String::new() } else { signed_money(actual) },
-                        if show { signed_money(balance) } else { String::new() },
-                        Self::left_state(kind, balance, p.last(), today, show),
-                    )
-                };
-                let (plan, actual, left, left_state) = header(Period::Month(self.month));
-                let cells: Vec<MonthCell> = if blocks {
-                    periods
-                        .iter()
-                        .map(|&p| {
-                            let (plan, actual, left, left_state) = header(p);
-                            MonthCell { plan: plan.into(), actual: actual.into(), left: left.into(), left_state, current: self.is_current(p) }
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let (plan, actual, left, left_state) = header(&s.members, kind, Period::Month(self.month));
+                let cells = header_cells(&s.members, kind);
                 let movable = s.place.0 == 1;
                 rows.push(BudgetRow {
                     is_group: true,
@@ -652,16 +675,23 @@ impl Budget {
             }
         };
         let mut rows = vec![
-            total_row("Income", &|l: &Line| l.kind == Kind::Income, 1),
-            total_row("Spending", &|l: &Line| l.kind.is_expense(), -1),
+            total_row("Money in", &|l: &Line| l.kind == Kind::Income, 1),
+            total_row("Money out", &|l: &Line| l.kind.is_expense(), -1),
             total_row("Net", &|l: &Line| l.kind != Kind::Off, 1),
         ];
 
         let mut i = 0;
+        let mut section_shown = [false, false];
         while i < lines.len() {
             let group = group_of(&lines[i]);
             let j = (i..lines.len()).find(|&k| group_of(&lines[k]) != group).unwrap_or(lines.len());
             let kind = lines[i].kind;
+            // The categories under a "Money in" and a "Money out" label.
+            let section = usize::from(kind != Kind::Income);
+            if !section_shown[section] {
+                section_shown[section] = true;
+                rows.push(YearRow { kind: 3 + section as i32, id: -1, name: if section == 0 { "↓  MONEY IN".into() } else { "↑  MONEY OUT".into() }, ..YearRow::default() });
+            }
             let members: Vec<i64> = lines[i..j].iter().map(|l| l.category_id).collect();
             let gsum = |m: Month| -> i64 {
                 members.iter().map(|&id| shown(kind, if m > today { self.data.plan(m, id) } else { self.data.actual(m, id) })).sum()

@@ -115,6 +115,10 @@ pub fn kind_of(name: &str, stored: &str) -> Kind {
     if is_non_budget(name) {
         return Kind::Off;
     }
+    // Income is always money in, whatever was stored.
+    if name.eq_ignore_ascii_case(crate::db::INCOME) {
+        return Kind::Income;
+    }
     match Kind::parse(stored) {
         Some(k) if !stored.trim().is_empty() => k,
         _ if name.eq_ignore_ascii_case("Income") || name.to_lowercase().starts_with("income:") => Kind::Income,

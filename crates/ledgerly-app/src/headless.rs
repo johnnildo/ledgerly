@@ -717,6 +717,7 @@ pub fn run(dir: &Path) -> Result<()> {
         app.invoke_cat_rename(from as i32, into_name.to_lowercase().into());
         ensure!(app.get_cat_merge_pending(), "expected a merge question");
         println!("08 rename onto existing: {}", app.get_cat_message());
+    ensure!(app.get_cat_rows().iter().any(|r| r.name == "Income" && r.protected) && !app.get_cat_rows().iter().any(|r| r.protected && r.name != "Income"), "Income should be listed, built in");
         ensure!(category(&state, from_name).is_some(), "nothing may change before confirming");
         shot("08-merge-question.png")?;
         app.invoke_cat_merge_confirm();

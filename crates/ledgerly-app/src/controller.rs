@@ -1434,7 +1434,11 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         let Some(Detail::Category(id)) = st.budget.detail else { return };
         let Some(name) = st.budget.data.categories.iter().find(|c| c.id == id).map(|c| c.name.clone()) else { return };
-        let result = st.db.set_budget_kind(&name, crate::budget::kind_from_index(index)).map(|_| String::new());
+        let result = if name.eq_ignore_ascii_case(ledgerly_core::INCOME) && index != 0 {
+            Err(anyhow::anyhow!("Income is always money in. For money out, use another category."))
+        } else {
+            st.db.set_budget_kind(&name, crate::budget::kind_from_index(index)).map(|_| String::new())
+        };
         after_budget_change(&app, st, result);
     });
 
