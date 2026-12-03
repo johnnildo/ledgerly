@@ -51,7 +51,19 @@ export global SplitUi {
     in property <string> subtitle;
     in property <[string]> groups;
     in-out property <int> group-index;
+    callback group-picked();
+    // The group's members, these books' owner first as "Alex (you)".
+    in property <[string]> payers;
+    in-out property <int> payer-index;
+    callback payer-picked();
+    // What the people who did not pay owe the one who did.
     in-out property <string> their-share;
+    // "CASEY OWES · AN AMOUNT OR A PERCENTAGE" and "Casey owes it all", for the payer picked.
+    in property <string> owe-label;
+    in property <string> all-text;
+    // Under the fields; a warning when someone else paid for a row in your books.
+    in property <string> note;
+    in property <bool> note-warning;
     in-out property <string> description;
     // The expense's date in Splitwise, YYYY-MM-DD; today unless changed.
     in-out property <string> date;
@@ -113,7 +125,7 @@ export component SettingsPage inherits VerticalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     spacing: 6px;
-                    Text { text: "WHOSE BOOKS ARE THESE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    Text { text: "YOU ARE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
                     ComboBox {
                         width: 240px;
                         model: SettingsUi.people;
@@ -280,7 +292,22 @@ export component SplitDialog inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 6px;
                 Text { text: "GROUP"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                ComboBox { model: SplitUi.groups; current-index <=> SplitUi.group-index; }
+                ComboBox { model: SplitUi.groups; current-index <=> SplitUi.group-index; selected => { SplitUi.group-picked(); } }
+            }
+            VerticalLayout {
+                width: 200px;
+                spacing: 6px;
+                Text { text: "PAID BY"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                ComboBox { model: SplitUi.payers; current-index <=> SplitUi.payer-index; selected => { SplitUi.payer-picked(); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                InputField { text <=> SplitUi.description; }
             }
             VerticalLayout {
                 spacing: 6px;
@@ -290,12 +317,7 @@ export component SplitDialog inherits Rectangle {
         }
         VerticalLayout {
             spacing: 6px;
-            Text { text: "DESCRIPTION"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-            InputField { text <=> SplitUi.description; }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            Text { text: "THEY OWE · AN AMOUNT OR A PERCENTAGE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            Text { text: SplitUi.owe-label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; overflow: elide; }
             HorizontalLayout {
                 spacing: 8px;
                 share := InputField {
@@ -305,7 +327,7 @@ export component SplitDialog inherits Rectangle {
                     accepted(t) => { SplitUi.create(); }
                 }
                 GhostButton { text: "Half"; height: 36px; clicked => { SplitUi.their-share = "50%"; SplitUi.share-edited("50%"); } }
-                GhostButton { text: "All"; height: 36px; clicked => { SplitUi.their-share = "100%"; SplitUi.share-edited("100%"); } }
+                GhostButton { text: SplitUi.all-text; height: 36px; clicked => { SplitUi.their-share = "100%"; SplitUi.share-edited("100%"); } }
                 Text {
                     horizontal-stretch: 1;
                     text: SplitUi.share-hint;
@@ -317,9 +339,9 @@ export component SplitDialog inherits Rectangle {
             }
         }
         Text {
-            text: "You paid it all; they owe the amount above. The date starts as today, so the expense shows at the top of their list. Its row in Ledgerly says which transactions it came from.";
+            text: SplitUi.note;
             font-size: Theme.font-xs;
-            color: Theme.text-faint;
+            color: SplitUi.note-warning ? Theme.warning : Theme.text-faint;
             wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }

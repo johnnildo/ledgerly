@@ -276,7 +276,8 @@ export component GhostButton inherits Rectangle {
     callback clicked;
 
     height: 30px;
-    min-width: 84px;
+    // Room either side of a long label.
+    min-width: max(84px, label.preferred-width + 24px);
     border-radius: Theme.radius-sm;
     border-width: 1px;
     border-color: Theme.border;
@@ -288,7 +289,7 @@ export component GhostButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
-    Text {
+    label := Text {
         text: root.text;
         font-size: Theme.font-sm;
         font-weight: 550;
