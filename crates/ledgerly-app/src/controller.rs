@@ -65,6 +65,7 @@ pub struct AppState {
     pub account_merge: Option<(i64, String, String, String)>,
     /// The Split dialog's lines.
     pub parts: crate::parts_ui::PartsEdit,
+    pub labels: crate::labels_ui::LabelsState,
 }
 
 /// One line of the bill editor's shared categories.
@@ -117,6 +118,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         delete_category: None,
         account_merge: None,
         parts: Default::default(),
+        labels: Default::default(),
     }));
     let app = AppWindow::new()?;
     {
@@ -156,6 +158,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
     wire_edit(&app, &state);
     wire_parts(&app, &state);
     wire_link(&app, &state);
+    crate::labels_ui::wire(&app, &state);
     crate::splitwise_ui::push_ready(&app, &state.borrow());
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_zoom(move |step| {
@@ -199,7 +202,7 @@ pub fn reload_pages(app: &AppWindow, st: &mut AppState) {
     push_budget(app, st);
 }
 
-fn push_register(app: &AppWindow, st: &AppState, took: Duration) {
+pub(crate) fn push_register(app: &AppWindow, st: &AppState, took: Duration) {
     let s = st.register.stats();
     app.set_sort_column(st.register.sort_column);
     app.set_sort_ascending(st.register.sort_ascending);
@@ -237,7 +240,7 @@ fn push_accounts(app: &AppWindow, st: &AppState) {
     push_side_accounts(app, st);
 }
 
-fn push_side_accounts(app: &AppWindow, st: &AppState) {
+pub(crate) fn push_side_accounts(app: &AppWindow, st: &AppState) {
     let picked = st.register.accounts.as_ref();
     app.set_side_accounts(ModelRc::new(VecModel::from(st.accounts.side_rows(picked, app.get_side_show_archived()))));
     app.set_side_all(picked.is_none());
@@ -880,7 +883,12 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         match page {
             3 => push_all_attachments(&app, st),
             7 => crate::splitwise_ui::show_settings(&app, st),
-            8 => show_reports(&app, st),
+            8 => {
+                show_reports(&app, st);
+                if app.global::<crate::ReportsUi>().get_report() == 1 {
+                    crate::labels_ui::push_report(&app, st);
+                }
+            }
             6 => {
                 if let Ok(d) = st.db.budget_data() {
                     st.budget.data = d;
@@ -1129,7 +1137,8 @@ fn today() -> chrono::NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-fn push_budget(app: &AppWindow, st: &AppState) {
+pub(crate) fn push_budget(app: &AppWindow, st: &AppState) {
+    app.global::<crate::LabelsUi>().set_budget_excluded(st.budget.data.excluded.join(", ").into());
     let ui = app.global::<BudgetUi>();
     let today = Month::today();
     let b = &st.budget;

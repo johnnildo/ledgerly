@@ -13,6 +13,8 @@ Built with heavy help from an AI coding assistant (Claude), under my direction a
 | ![Budget](docs/screenshots/demo-budget.png) | ![Register](docs/screenshots/demo-register.png) |
 | **Cashflow** | **Reports** |
 | ![Cashflow](docs/screenshots/demo-cashflow.png) | ![Reports](docs/screenshots/demo-reports.png) |
+| **Labels** | |
+| ![Labels](docs/screenshots/demo-labels.png) | |
 
 The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` makes them).
 
@@ -30,6 +32,11 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
   far, settle-ups with someone you share costs with, and an account's balance run forward.
 - **Reports**: net worth by month, split into liquid money, investments and education savings;
   choose which accounts count.
+- **Labels**: put your own labels on transactions ("Coast trip", "Mom's final days") to see what a
+  trip or an event cost across categories. A transaction can carry several; a label whose rows
+  all carry another sits inside it. Put on by hand (pick rows, press L), shown on the Register,
+  totalled on Reports → Labels, and can be left out of the budget so years compare without
+  one-off events.
 - **Imports**: OFX/QFX bank files (double-click one to import it; rows you typed by hand are
   matched instead of duplicated), Splitwise groups as accounts (split a transaction with a
   group from a right-click), YNAB 4 budgets and spreadsheet CSV exports.

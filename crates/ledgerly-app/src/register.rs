@@ -51,6 +51,8 @@ struct Entry {
     tx: Tx,
     row: TxRow,
     haystack: String,
+    /// Its labels, its split parent's included.
+    label_ids: Vec<i64>,
 }
 
 /// Categories offered in the picker: active only, sorted by name, with their ids.
@@ -58,6 +60,13 @@ type Active = [(String, i64)];
 
 /// A transfer's other side: (its id, its account).
 type Links = HashMap<String, (String, String)>;
+
+/// Labels: their names by id, and the ones each transaction carries itself.
+#[derive(Default)]
+struct Labels {
+    names: HashMap<i64, String>,
+    on: HashMap<String, Vec<i64>>,
+}
 
 /// Split transactions: each part's parent, and how many parts each parent has.
 #[derive(Default)]
@@ -67,7 +76,7 @@ struct Splits {
 }
 
 impl Entry {
-    fn new(tx: Tx, active: &Active, colours: &HashMap<String, i32>, counts: &HashMap<String, i64>, links: &Links, splits: &Splits) -> Self {
+    fn new(tx: Tx, active: &Active, colours: &HashMap<String, i32>, counts: &HashMap<String, i64>, links: &Links, splits: &Splits, labels: &Labels) -> Self {
         let memo = if tx.memo == tx.payee { String::new() } else { tx.memo.clone() };
         let parts = splits.size.get(&tx.id).copied().unwrap_or(0);
         let memo = match (splits.parent.contains_key(&tx.id), parts) {
@@ -77,6 +86,13 @@ impl Entry {
             _ => memo,
         };
         let (parent, name) = split_name(&tx.category);
+        // Its own labels and its split parent's, by name.
+        let mut ids: Vec<i64> = labels.on.get(&tx.id).cloned().unwrap_or_default();
+        if let Some(p) = splits.parent.get(&tx.id) {
+            ids.extend(labels.on.get(p).into_iter().flatten().filter(|l| !ids.contains(l)).copied().collect::<Vec<_>>());
+        }
+        let mut names: Vec<String> = ids.iter().filter_map(|l| labels.names.get(l).cloned()).collect();
+        names.sort_unstable_by_key(|n| n.to_lowercase());
         let row = TxRow {
             date: pretty_date(&tx.date).into(),
             account: tx.account.as_str().into(),
@@ -95,9 +111,10 @@ impl Entry {
             split: parts > 0,
             origin: if tx.source == ledgerly_core::transfers::MANUAL { 1 } else if tx.edited { 2 } else { 0 },
             marked: false,
+            labels: slint::ModelRc::new(VecModel::from(names.iter().map(slint::SharedString::from).collect::<Vec<_>>())),
         };
-        let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account).to_lowercase();
-        Self { tx, row, haystack }
+        let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account, names.join("\u{1f}")).to_lowercase();
+        Self { tx, row, haystack, label_ids: ids }
     }
 }
 
@@ -117,12 +134,15 @@ pub struct Register {
     /// Linked transfers: id -> the other side's (id, account).
     links: Links,
     splits: Splits,
+    labels: Labels,
     entries: Vec<Entry>,
     visible: Vec<usize>,
     pub model: Rc<VecModel<TxRow>>,
     filter: String,
     /// Show only transactions without a category.
     pub uncategorised_only: bool,
+    /// Show only transactions with this label (a split's parts with their parent's).
+    pub label: Option<i64>,
     /// The accounts picked in the sidebar; None shows every account.
     pub accounts: Option<std::collections::HashSet<String>>,
     pub sort_column: i32,
@@ -139,11 +159,13 @@ impl Register {
             counts: HashMap::new(),
             links: HashMap::new(),
             splits: Splits::default(),
+            labels: Labels::default(),
             entries: Vec::new(),
             visible: Vec::new(),
             model: Rc::new(VecModel::default()),
             filter: String::new(),
             uncategorised_only: false,
+            label: None,
             accounts: None,
             sort_column: 0,
             sort_ascending: false,
@@ -166,8 +188,12 @@ impl Register {
             *size.entry(p.clone()).or_insert(0) += 1;
         }
         self.splits = Splits { parent, size };
-        let (counts, links, splits) = (&self.counts, &self.links, &self.splits);
-        self.entries = txs.into_iter().map(|t| Entry::new(t, &active, &colours, counts, links, splits)).collect();
+        self.labels = Labels { names: db.labels()?.into_iter().map(|l| (l.id, l.name)).collect(), on: db.tx_labels()? };
+        if self.label.is_some_and(|l| !self.labels.names.contains_key(&l)) {
+            self.label = None;
+        }
+        let (counts, links, splits, labels) = (&self.counts, &self.links, &self.splits, &self.labels);
+        self.entries = txs.into_iter().map(|t| Entry::new(t, &active, &colours, counts, links, splits, labels)).collect();
         self.active = active;
         self.colours = colours;
         Ok(self.refresh())
@@ -205,6 +231,7 @@ impl Register {
             .filter(|&i| needle.is_empty() || self.entries[i].haystack.contains(needle))
             // The same rows the count in the sidebar counts: $0.00 rows change nothing.
             .filter(|&i| !only || (self.entries[i].tx.category_id.is_none() && self.entries[i].tx.amount_cents != 0))
+            .filter(|&i| self.label.is_none_or(|l| self.entries[i].label_ids.contains(&l)))
             .collect();
         let entries = &self.entries;
         let column = self.sort_column;
@@ -245,9 +272,24 @@ impl Register {
         db.set_transaction_category(&entry.tx.id, id)?;
         entry.tx.category_id = Some(id);
         entry.tx.category = name;
-        *entry = Entry::new(entry.tx.clone(), &self.active, &self.colours, &self.counts, &self.links, &self.splits);
+        *entry = Entry::new(entry.tx.clone(), &self.active, &self.colours, &self.counts, &self.links, &self.splits, &self.labels);
         self.model.set_row_data(visible_index, self.shown_row(idx));
         Ok(())
+    }
+
+    /// The name of the label the list is filtered on, if any.
+    pub fn label_name(&self) -> Option<&str> {
+        self.label.and_then(|l| self.labels.names.get(&l)).map(String::as_str)
+    }
+
+    /// The label with this name, if there is one.
+    pub fn label_id(&self, name: &str) -> Option<i64> {
+        self.labels.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(&id, _)| id)
+    }
+
+    /// The labels a transaction carries itself (not through its split parent).
+    pub fn own_labels(&self, tx_id: &str) -> &[i64] {
+        self.labels.on.get(tx_id).map_or(&[], Vec::as_slice)
     }
 
     /// A transfer's other side: (its id, its account).

@@ -1,5 +1,6 @@
 import { ListView, Switch, TextEdit } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
+import { LabelsUi, LeftOutBar } from "labels.slint";
 import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InfoTip, InputField, MenuButton, PrimaryButton } from "widgets.slint";
 
 // A summary card. tone: 0 plain, 1 good, 2 bad.
@@ -781,6 +782,7 @@ export component BudgetPage inherits VerticalLayout {
     }
 
     if BudgetUi.message != "": Banner { text: BudgetUi.message; }
+    if LabelsUi.budget-excluded != "": LeftOutBar { }
 
     // ---- The year, then months side by side ----
     if BudgetUi.view != 1: Card {

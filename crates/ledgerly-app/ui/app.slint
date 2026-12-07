@@ -12,8 +12,9 @@ import { ImportDialog, ImportUi, ImportLine } from "import-dialog.slint";
 import { FormDialog } from "form-dialog.slint";
 import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow, SyncUi } from "settings-page.slint";
 import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
+import { LabelsUi, LabelPick, LabelLine, LabelPart, LabelPill, LabelsPicker } from "labels.slint";
 
-export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow, ExpectedMonth, TipUi }
+export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow, ExpectedMonth, TipUi, LabelsUi, LabelPick, LabelLine, LabelPart }
 
 export struct TxRow {
     date: string,
@@ -38,6 +39,8 @@ export struct TxRow {
     origin: int,
     // Picked with Ctrl or Shift, for acting on several rows at once.
     marked: bool,
+    // Its labels by name, a split part's parent's included.
+    labels: [string],
 }
 
 // One line of the Split dialog; the amount has no sign.
@@ -751,6 +754,32 @@ export component AppWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                 }
+                                if LabelsUi.reg-filter != "": Rectangle {
+                                    width: min(label-filter.preferred-width + 64px, 280px);
+                                    height: 36px;
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+                                    background: Theme.accent-soft;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 6px;
+                                        spacing: 4px;
+                                        label-filter := Text {
+                                            horizontal-stretch: 1;
+                                            text: LabelsUi.reg-filter;
+                                            font-size: Theme.font-sm;
+                                            font-weight: 600;
+                                            color: Theme.accent;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            IconButton { icon: Icons.close; clicked => { LabelsUi.reg-filter-clear(); } }
+                                        }
+                                    }
+                                }
                                 Text {
                                     text: root.shown;
                                     font-size: Theme.font-sm;
@@ -783,7 +812,7 @@ export component AppWindow inherits Window {
                               vertical-stretch: 1;
                               // The category list was opened from here: focus comes back when it closes.
                               property <bool> refocus;
-                              property <bool> picker-shown: root.picker-open;
+                              property <bool> picker-shown: root.picker-open || LabelsUi.pick-open;
                               // The moving end of a Shift range; the selected row is where it started.
                               property <int> cursor: -1;
                               changed picker-shown => {
@@ -858,6 +887,14 @@ export component AppWindow inherits Window {
                                       root.att-opened(root.selected);
                                       root.att-open = true;
                                       root.att-paste();
+                                      return accept;
+                                  }
+                                  if !event.modifiers.control && (event.text == "l" || event.text == "L") && root.selected >= 0 && root.selected < root.rows.length {
+                                      self.reveal(root.selected);
+                                      LabelsUi.pick-x = cat-header.absolute-position.x;
+                                      LabelsUi.pick-y = reg-list.absolute-position.y + (root.selected + 1) * Theme.row-height + root.list-viewport-y;
+                                      self.refocus = true;
+                                      LabelsUi.pick-start();
                                       return accept;
                                   }
                                   if event.modifiers.control && (event.text == "a" || event.text == "A") {
@@ -951,11 +988,30 @@ export component AppWindow inherits Window {
                                                 }
                                                 Rectangle { horizontal-stretch: 1; }
                                             }
-                                            if row.memo != "": Text {
+                                            if row.memo != "" && row.labels.length == 0: Text {
                                                 text: row.memo;
                                                 font-size: Theme.font-xs;
                                                 color: Theme.text-faint;
                                                 overflow: elide;
+                                            }
+                                            // Labels first, then the memo; cut off at the column's end.
+                                            if row.labels.length > 0: Rectangle {
+                                                height: 18px;
+                                                clip: true;
+                                                HorizontalLayout {
+                                                    x: 0;
+                                                    width: max(parent.width, self.preferred-width);
+                                                    spacing: 4px;
+                                                    for l in row.labels: LabelPill { text: l; clicked => { LabelsUi.reg-filter-set(l); } }
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: row.memo;
+                                                        font-size: Theme.font-xs;
+                                                        color: Theme.text-faint;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
                                             }
                                         }
                                         HorizontalLayout {
@@ -1149,6 +1205,17 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        mark-labels := GhostButton {
+                                            text: "Labels…";
+                                            clicked => {
+                                                LabelsUi.pick-x = mark-labels.absolute-position.x;
+                                                LabelsUi.pick-y = mark-labels.absolute-position.y;
+                                                LabelsUi.pick-start();
+                                            }
+                                        }
+                                    }
                                     if root.splitwise-ready: VerticalLayout {
                                         alignment: center;
                                         GhostButton { text: "Split with Splitwise…"; clicked => { root.marked-split-start(); } }
@@ -1175,7 +1242,7 @@ export component AppWindow inherits Window {
                                         Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.accent; }
                                     }
                                     Text {
-                                        text: "↑ ↓ move · Enter sets the category · Ctrl+V attaches copied files or a screenshot · the paperclip shows attachments";
+                                        text: "↑ ↓ move · Enter sets the category · L labels · Ctrl+V attaches copied files or a screenshot · the paperclip shows attachments";
                                         font-size: Theme.font-sm;
                                         color: Theme.text-muted;
                                         vertical-alignment: center;
@@ -1797,6 +1864,38 @@ export component AppWindow inherits Window {
         }
     }
 
+    if LabelsUi.pick-open: Rectangle {
+        TouchArea { clicked => { LabelsUi.pick-open = false; } }
+        labels-picker := LabelsPicker {
+            x: max(8px, min(LabelsUi.pick-x, root.width - self.width - 8px));
+            y: LabelsUi.pick-y + self.height + 8px > root.height ? max(8px, LabelsUi.pick-y - self.height - 8px) : LabelsUi.pick-y + 6px;
+            init => { self.open(); }
+        }
+    }
+
+    if LabelsUi.dialog-open: FormDialog {
+        title: "Edit label";
+        subtitle: "Renaming keeps it on its transactions.";
+        message: LabelsUi.dialog-message;
+        delete-text: "Delete…";
+        confirm-text: LabelsUi.delete-pending ? "Delete" : "";
+        close => { LabelsUi.dialog-close(); }
+        primary => { LabelsUi.rename(LabelsUi.edit-name); }
+        delete => { LabelsUi.delete-start(); }
+        confirm => { LabelsUi.delete-confirm(); }
+        cancel-confirm => { LabelsUi.rename-start(); }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "NAME"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            InputField {
+                text <=> LabelsUi.edit-name;
+                placeholder: "Mom's final days";
+                init => { self.focus-input(); }
+                accepted(t) => { LabelsUi.rename(t); }
+            }
+        }
+    }
+
     if root.ctx-open: Rectangle {
         TouchArea { clicked => { root.ctx-open = false; } }
         Rectangle {
@@ -1836,6 +1935,21 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text { x: 10px; text: "Set category…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: many-labels.has-hover ? Theme.hover : transparent;
+                        many-labels := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                LabelsUi.pick-x = root.ctx-x;
+                                LabelsUi.pick-y = root.ctx-y;
+                                LabelsUi.pick-start();
+                            }
+                        }
+                        Text { x: 10px; text: "Labels…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
                     if root.splitwise-ready: Rectangle {
                         height: 32px;
@@ -1878,6 +1992,21 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text { x: 10px; text: "Edit transaction…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: one-labels.has-hover ? Theme.hover : transparent;
+                        one-labels := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                LabelsUi.pick-x = root.ctx-x;
+                                LabelsUi.pick-y = root.ctx-y;
+                                LabelsUi.pick-start();
+                            }
+                        }
+                        Text { x: 10px; text: "Labels…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
                     Rectangle {
                         height: 32px;

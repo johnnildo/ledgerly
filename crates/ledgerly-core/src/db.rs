@@ -195,6 +195,18 @@ const MIGRATIONS: &[&str] = &[
          cents       INTEGER NOT NULL,
          PRIMARY KEY (year, category_id)
      );",
+    // 19: labels, put on transactions by hand to group them by event (see labels.rs). Linked by
+    // transaction id without a foreign key, like attachments, so re-importing keeps them.
+    "CREATE TABLE labels (
+         id   INTEGER PRIMARY KEY,
+         name TEXT NOT NULL UNIQUE COLLATE NOCASE
+     );
+     CREATE TABLE tx_labels (
+         tx_id    TEXT NOT NULL,
+         label_id INTEGER NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+         PRIMARY KEY (tx_id, label_id)
+     );
+     CREATE INDEX tx_labels_label ON tx_labels(label_id);",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
@@ -1170,6 +1182,7 @@ impl Db {
         crate::splits::drop_parts(&self.conn, tx_id)?;
         // The other side of a transfer stays, unlinked.
         self.conn.execute("UPDATE transactions SET transfer_id = NULL WHERE transfer_id = ?1", params![tx_id])?;
+        self.conn.execute("DELETE FROM tx_labels WHERE tx_id = ?1", params![tx_id])?;
         let n = self.conn.execute("DELETE FROM transactions WHERE id = ?1", params![tx_id])?;
         ensure!(n == 1, "transaction {tx_id} not found");
         Ok(())

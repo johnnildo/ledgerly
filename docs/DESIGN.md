@@ -51,6 +51,12 @@ scheme), reusable widgets (`ui/widgets.slint`) and the bundled Inter font.
   it from the months it fills). A yearly category (`categories.yearly`: repairs, travel, gifts)
   has plans only in the months it is expected in, and its forecast never drops below its budget
   until the year is over; an expected month that passed with nothing spent is flagged.
+- **Labels** (`labels`, `tx_labels`): names put on transactions by hand to group them by trip
+  or event across categories; a transaction can carry several, and a label on a split covers its
+  parts. Linked by transaction id without a foreign key, like attachments, so re-importing keeps
+  them. A label's total leaves out transfers, split parents and equity. A label whose rows all
+  carry another is shown inside it. Labels picked in `budget.exclude_labels` (Settings table)
+  are left out of the budget's actuals, so years compare without one-off events.
 - **Bills**: recurring amounts on an account. A bill can be fixed, a settle-up (estimated from a
   shared account's balance, its own bills and the usual spending in shared categories), or a
   card statement (estimated from the open cycle's charges and the card's usual spending).

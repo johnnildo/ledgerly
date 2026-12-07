@@ -3,7 +3,7 @@
 //! of `demo.rs` in a temporary folder, so it needs no data of yours and never touches it.
 //! Used to check the UI over SSH; how scrolling feels still has to be judged on a real screen.
 
-use crate::{AppWindow, BillsUi, BudgetUi, CashflowUi, ImportUi, ReportsUi, SettingsUi, SplitUi};
+use crate::{AppWindow, BillsUi, BudgetUi, CashflowUi, ImportUi, LabelsUi, ReportsUi, SettingsUi, SplitUi};
 use crate::controller::{Shared, build};
 use anyhow::{Context, Result, ensure};
 use ledgerly_core::{TRANSFER, Tx};
@@ -717,6 +717,117 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(!app.get_del_open() && state.borrow().register.transactions().count() == count - 2, "two rows should be gone: {}", app.get_notice());
     ensure!(gone_ids.iter().all(|id| !state.borrow().register.by_id().contains_key(id.as_str())), "the picked rows should be the ones gone");
     println!("   {}", app.get_notice());
+
+    // Labels: put on picked rows from the picker (a new name creates one), shown as pills,
+    // searched, filtered on, reported with the labels inside others, left out of the budget,
+    // renamed, deleted and taken off again.
+    let lab = app.global::<LabelsUi>();
+    let four = plain(4, &|_| true);
+    ensure!(four.len() == 4, "no four plain rows");
+    let four_ids: Vec<String> = four.iter().filter_map(|&i| reg(i)).map(|t| t.id).collect();
+    app.invoke_row_clicked(four[0] as i32, false, false);
+    for &i in &four[1..3] {
+        app.invoke_row_clicked(i as i32, true, false);
+    }
+    lab.set_pick_x(560.0);
+    lab.set_pick_y(300.0);
+    lab.invoke_pick_start();
+    ensure!(lab.get_pick_open() && lab.get_pick_title() == "3 transactions", "the picker should open on 3: {} {}", lab.get_pick_title(), app.get_notice());
+    let demo_labels = lab.get_pick_rows().row_count();
+    ensure!(demo_labels == 2, "the demo household has 2 labels: {demo_labels}");
+    lab.set_pick_filter("Mom's final days".into());
+    lab.invoke_pick_filter_changed("Mom's final days".into());
+    ensure!(lab.get_pick_create() == "Mom's final days" && lab.get_pick_rows().row_count() == 0, "a new name is offered: {:?}", lab.get_pick_create());
+    println!("39 labels picker, new name | render {}", ms(shot("39-labels-new.png")?));
+    lab.invoke_pick_accept();
+    lab.set_pick_filter("mom 2026".into());
+    lab.invoke_pick_filter_changed("mom 2026".into());
+    lab.invoke_pick_accept();
+    lab.set_pick_filter("".into());
+    lab.invoke_pick_filter_changed("".into());
+    let states: Vec<(String, i32)> = lab.get_pick_rows().iter().map(|r| (r.name.to_string(), r.state)).collect();
+    ensure!(states.iter().filter(|(n, s)| (n == "Mom's final days" || n == "mom 2026") && *s == 2).count() == 2, "both new labels on all 3: {states:?}");
+    println!("   {} | render {}", app.get_notice(), ms(shot("39b-labels-picker.png")?));
+    lab.set_pick_open(false);
+    // One more row gets the event's label only, so "Mom's final days" sits inside it.
+    app.invoke_row_clicked(four[3] as i32, false, false);
+    lab.invoke_pick_start();
+    let payee = reg(four[3]).map(|t| t.payee).unwrap_or_default();
+    ensure!(lab.get_pick_title() == payee.as_str(), "one row's picker is titled by its payee: {}", lab.get_pick_title());
+    let event = lab.get_pick_rows().iter().find(|r| r.name.eq_ignore_ascii_case("mom 2026")).context("no Mom 2026")?;
+    ensure!(event.state == 0, "the fourth row has no label yet");
+    lab.invoke_pick_toggle(event.id);
+    lab.set_pick_open(false);
+    let pills = |i: usize| app.get_rows().row_data(i).map(|r| r.labels.iter().map(|l| l.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    ensure!(pills(four[0]).len() == 2 && pills(four[3]).len() == 1, "rows show their labels: {:?} {:?}", pills(four[0]), pills(four[3]));
+    app.invoke_marks_clear();
+    println!("   labels on the rows: {:?} | render {}", pills(four[0]), ms(shot("39c-register-labels.png")?));
+    app.invoke_filter_changed("final days".into());
+    ensure!(state.borrow().register.model_len() == 3, "the search finds labels: {}", state.borrow().register.model_len());
+    app.invoke_filter_changed("".into());
+    lab.invoke_reg_filter_set("mom 2026".into());
+    let shown: Vec<String> = (0..state.borrow().register.model_len()).filter_map(reg).map(|t| t.id).collect();
+    ensure!(shown.len() == 4 && four_ids.iter().all(|id| shown.contains(id)), "the label's 4 rows only: {}", shown.len());
+    println!("   filtered on {:?}: {} rows | render {}", lab.get_reg_filter(), shown.len(), ms(shot("39d-register-label-filter.png")?));
+    lab.invoke_reg_filter_clear();
+    ensure!(lab.get_reg_filter() == "" && state.borrow().register.model_len() == state.borrow().register.transactions().count(), "every row again");
+
+    // Reports → Labels.
+    app.set_page(8);
+    app.invoke_page_shown(8);
+    app.global::<ReportsUi>().set_report(1);
+    lab.invoke_shown();
+    let lines: Vec<(String, i32, String)> = lab.get_lines().iter().map(|l| (l.name.to_string(), l.depth, l.rows.to_string())).collect();
+    ensure!(lines.len() == 4, "4 labels: {lines:?}");
+    let at = |name: &str| lines.iter().position(|l| l.0 == name);
+    ensure!(at("Mom's final days") == at("mom 2026").map(|i| i + 1) && lines[at("Mom's final days").unwrap_or(0)].1 == 1, "the trip's days sit inside the event: {lines:?}");
+    ensure!(at("Anniversary dinner") == at("Coast trip").map(|i| i + 1), "the dinner sits inside the coast trip: {lines:?}");
+    let id_of = |name: &str| lab.get_lines().iter().find(|l| l.name == name).map(|l| l.id).context("no such label");
+    lab.invoke_select(id_of("Coast trip")?);
+    ensure!(lab.get_d_rows() == "5 transactions" && lab.get_d_total() == crate::register::money(-232_270).as_str(), "the coast trip: {} {}", lab.get_d_rows(), lab.get_d_total());
+    ensure!(lab.get_d_categories().row_count() == 4, "flights, lodging, restaurants, taxi: {}", lab.get_d_categories().row_count());
+    println!("40 labels report: {} | {} {} | render {}", lab.get_subtitle(), lab.get_d_name(), lab.get_d_total(), ms(shot("40-labels-report.png")?));
+    lab.invoke_exclude_toggled(true);
+    ensure!(state.borrow().budget.data.excluded == ["Coast trip"] && lab.get_budget_excluded() == "Coast trip", "the trip is left out of the budget: {}", lab.get_budget_excluded());
+    ensure!(lab.get_lines().iter().any(|l| l.name == "Coast trip" && l.excluded), "the report marks it");
+    let flights = state.borrow().db.categories()?.into_iter().find(|c| c.name == "Travel:Flights").map(|c| c.id).context("no flights")?;
+    ensure!(state.borrow().budget.data.actuals.keys().all(|(_, c)| *c != flights), "no flights left in the budget's actuals");
+    app.set_page(4);
+    app.invoke_page_shown(4);
+    println!("   left out of the budget | render {}", ms(shot("40b-budget-left-out.png")?));
+    lab.invoke_budget_include_all();
+    ensure!(state.borrow().budget.data.excluded.is_empty() && lab.get_budget_excluded() == "", "counted again");
+    app.set_page(8);
+    lab.invoke_shown();
+    // Rename: another label's name is refused, a new one taken.
+    lab.invoke_select(id_of("Mom's final days")?);
+    lab.invoke_rename_start();
+    ensure!(lab.get_dialog_open() && lab.get_edit_name() == "Mom's final days", "the rename dialog");
+    lab.invoke_rename("MOM 2026".into());
+    ensure!(lab.get_dialog_open() && lab.get_dialog_message().contains("already"), "a taken name is refused: {}", lab.get_dialog_message());
+    println!("   rename refused: {} | render {}", lab.get_dialog_message(), ms(shot("40c-label-rename.png")?));
+    lab.invoke_rename("Mom's last days".into());
+    ensure!(!lab.get_dialog_open() && lab.get_d_name() == "Mom's last days", "renamed: {}", lab.get_dialog_message());
+    lab.invoke_delete_start();
+    ensure!(lab.get_delete_pending() && lab.get_dialog_message().contains("3 transactions"), "delete asks: {}", lab.get_dialog_message());
+    lab.invoke_delete_confirm();
+    ensure!(lab.get_lines().row_count() == 3 && lab.get_selected() == -1, "deleted: {}", app.get_notice());
+    println!("   {}", app.get_notice());
+    // Taking a label off: the event's label off the fourth row.
+    app.set_page(0);
+    let fourth = state.borrow().register.visible_index_of(&four_ids[3]).context("fourth row gone")?;
+    app.invoke_row_clicked(fourth as i32, false, false);
+    lab.invoke_pick_start();
+    lab.invoke_pick_toggle(event.id);
+    lab.set_pick_open(false);
+    ensure!(state.borrow().register.own_labels(&four_ids[3]).is_empty(), "taken off: {}", app.get_notice());
+    println!("   {}", app.get_notice());
+    // The rows at the top lose their label again, so later clicks there select rows as before.
+    lab.invoke_shown();
+    lab.invoke_select(event.id);
+    lab.invoke_delete_start();
+    lab.invoke_delete_confirm();
+    ensure!(lab.get_lines().row_count() == 2 && state.borrow().register.own_labels(&four_ids[0]).is_empty(), "the test label is gone: {}", app.get_notice());
 
     // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
     let inbox = work.join("inbox");

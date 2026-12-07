@@ -5,11 +5,11 @@
 
 use crate::controller::build;
 use crate::headless::{Headless, render};
-use crate::{BudgetUi, ReportsUi};
+use crate::{BudgetUi, LabelsUi, ReportsUi};
 use anyhow::{Context, Result};
 use chrono::{Datelike, Days, Local, NaiveDate, Weekday};
 use ledgerly_core::reports::WorthGroup;
-use ledgerly_core::{Db, Every, Kind, Month, NewBill, NewTx};
+use ledgerly_core::{Db, Every, Kind, Month, NewBill, NewTx, Tx};
 use slint::platform::WindowEvent;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
@@ -171,6 +171,11 @@ pub fn household(today: NaiveDate) -> Vec<NewTx> {
         b.add("RESP", day(m, 28), "Market growth", "Investment growth", rng.cents(-20.0, 60.0));
         m = m.add(1);
     }
+    // A trip to the coast, labelled in `load`.
+    let trip = today - Days::new(110);
+    for (days, payee, category, cents) in TRIP {
+        b.add("Visa", trip + Days::new(days), payee, category, cents);
+    }
     // Casey settles up on the 1st: whatever the shared account says.
     let mut m = first.add(1);
     while day(m, 1) <= today {
@@ -202,6 +207,15 @@ pub fn household(today: NaiveDate) -> Vec<NewTx> {
     b.rows.retain(|t| t.date <= last);
     b.rows
 }
+
+/// The coast trip: (days after it starts, payee, category, amount).
+const TRIP: [(u64, &str, &str, i64); 5] = [
+    (0, "SkyHigh Air", "Travel:Flights", -128_400),
+    (2, "Harbour Hotel", "Travel:Lodging", -61_200),
+    (3, "Harbour Fish Shack", "Food:Restaurants", -8_650),
+    (4, "City Cab", "Transportation:Taxi", -3_420),
+    (5, "Harbour Hotel", "Travel:Lodging", -30_600),
+];
 
 /// Fills `db` with the demo household: transactions, budget, bills, groups and settings.
 pub fn load(db: &mut Db, today: NaiveDate) -> Result<()> {
@@ -279,6 +293,17 @@ pub fn load(db: &mut Db, today: NaiveDate) -> Result<()> {
     // Gifts are budgeted for the year as a whole (each year starts from its months' plans), and
     // expected in December.
     db.set_yearly(id("Purchases:Gifts")?, true, now)?;
+    // The trip's rows carry a label, and its anniversary dinner one of its own.
+    let start = (today - Days::new(110)).format("%Y-%m-%d").to_string();
+    let trip: Vec<Tx> = db
+        .all_transactions()?
+        .into_iter()
+        .filter(|t| t.date >= start && TRIP.iter().any(|(_, p, _, c)| *p == t.payee && *c == t.amount_cents))
+        .collect();
+    let coast = db.add_label("Coast trip")?;
+    db.set_label(&trip.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), coast, true)?;
+    let dinner = db.add_label("Anniversary dinner")?;
+    db.set_label(&trip.iter().filter(|t| t.payee == "Harbour Fish Shack").map(|t| t.id.clone()).collect::<Vec<_>>(), dinner, true)?;
     db.set_plan(Month::new(now.year, 12), id("Purchases:Gifts")?, -45_000)?;
     db.set_note(now, 0, "A birthday dinner pushed restaurants over; hydro is up with the cold.")?;
     db.set_note(now, id("Food:Restaurants")?, "Birthday dinner with friends.")?;
@@ -367,6 +392,17 @@ pub fn run(dir: &Path) -> Result<()> {
         render(&window, Some(&path))?;
         println!("{}", path.display());
     }
+    // Reports → Labels on the coast trip.
+    app.global::<ReportsUi>().set_report(1);
+    let labels = app.global::<LabelsUi>();
+    labels.invoke_shown();
+    if let Some(first) = slint::Model::row_data(&labels.get_lines(), 0) {
+        labels.invoke_select(first.id);
+    }
+    settle()?;
+    let path = dir.join("demo-labels.png");
+    render(&window, Some(&path))?;
+    println!("{}", path.display());
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
