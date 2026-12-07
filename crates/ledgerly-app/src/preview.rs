@@ -38,6 +38,17 @@ pub fn cached_pdf(a: &Attachment, cache: &Path, width: u32) -> Option<PathBuf> {
     out.is_file().then_some(out)
 }
 
+/// Marks a PDF whose first page could not be drawn at `width`, so it is not tried again on every
+/// refresh (each try ends in a refresh of the page that asked: an endless loop).
+fn failed_marker(a: &Attachment, cache: &Path, width: u32) -> PathBuf {
+    cache.join(format!(".{}-{width}.failed", a.sha256))
+}
+
+/// The PDF's first page could not be drawn before: show the file icon, don't try again.
+pub fn render_failed(a: &Attachment, cache: &Path, width: u32) -> bool {
+    failed_marker(a, cache, width).is_file()
+}
+
 /// An image file to show for the attachment, rendering a PDF's first page if needed.
 /// `width` is the rendered width in pixels (small for list thumbnails, large for previews).
 pub fn image_for(a: &Attachment, store: &Path, cache: &Path, width: u32) -> Option<PathBuf> {
@@ -49,8 +60,16 @@ pub fn image_for(a: &Attachment, store: &Path, cache: &Path, width: u32) -> Opti
             if out.is_file() {
                 return Some(out);
             }
+            if render_failed(a, cache, width) {
+                return None;
+            }
             std::fs::create_dir_all(cache).ok()?;
-            let png = render_first_page(&file, width)?;
+            let Some(png) = render_first_page(&file, width) else {
+                if file.is_file() {
+                    let _ = std::fs::write(failed_marker(a, cache, width), b"");
+                }
+                return None;
+            };
             let partial = cache.join(format!(".{}-{width}.png", a.sha256));
             std::fs::write(&partial, png).ok()?;
             std::fs::rename(&partial, &out).ok()?;
@@ -128,6 +147,27 @@ fn email_summary(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_that_cannot_be_drawn_is_tried_once() {
+        let dir = std::env::temp_dir().join(format!("ledgerly-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (store, cache) = (dir.join("store"), dir.join("cache"));
+        std::fs::create_dir_all(store.join("ab")).unwrap();
+        // Says it is a PDF, but is not one a renderer can read (like an encrypted bank statement).
+        std::fs::write(store.join("ab/abcd.pdf"), b"%PDF-1.6\nnot really\n").unwrap();
+        let a = Attachment { id: 1, tx_id: "t".into(), file: "ab/abcd.pdf".into(), name: "fatura.pdf".into(), bytes: 20, sha256: "abcd".into(), added: String::new() };
+        assert!(!render_failed(&a, &cache, 160));
+        assert_eq!(image_for(&a, &store, &cache, 160), None);
+        assert!(render_failed(&a, &cache, 160), "the failure must be remembered");
+        assert!(!render_failed(&a, &cache, 1100), "per size: the big preview has its own try");
+        assert_eq!(cached_pdf(&a, &cache, 160), None);
+        // A file that is not there yet (still coming from Dropbox) is not marked as unreadable.
+        let missing = Attachment { file: "ab/ffff.pdf".into(), sha256: "ffff".into(), ..a.clone() };
+        assert_eq!(image_for(&missing, &store, &cache, 160), None);
+        assert!(!render_failed(&missing, &cache, 160));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn kinds_and_email_headers() {
