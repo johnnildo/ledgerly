@@ -361,6 +361,51 @@ pub struct Db {
     pub(crate) conn: Connection,
 }
 
+fn fingerprint(conn: &Connection) -> Result<String> {
+    use rusqlite::types::ValueRef;
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    h.update(version.to_le_bytes());
+    let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
+    let tables: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for table in tables {
+        h.update(b"\0table\0");
+        h.update(table.as_bytes());
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{}\" ORDER BY rowid", table.replace('"', "\"\"")))?;
+        let n = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            h.update(b"\0row");
+            for i in 0..n {
+                // A tag per type, then a length for text and blobs, so values cannot run together.
+                match row.get_ref(i)? {
+                    ValueRef::Null => h.update([0u8]),
+                    ValueRef::Integer(v) => {
+                        h.update([1u8]);
+                        h.update(v.to_le_bytes());
+                    }
+                    ValueRef::Real(v) => {
+                        h.update([2u8]);
+                        h.update(v.to_le_bytes());
+                    }
+                    ValueRef::Text(t) => {
+                        h.update([3u8]);
+                        h.update((t.len() as u64).to_le_bytes());
+                        h.update(t);
+                    }
+                    ValueRef::Blob(b) => {
+                        h.update([4u8]);
+                        h.update((b.len() as u64).to_le_bytes());
+                        h.update(b);
+                    }
+                }
+            }
+        }
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn valid_name(name: &str) -> Result<String> {
     let name = name.trim();
     ensure!(!name.is_empty(), "a category needs a name");
@@ -462,6 +507,22 @@ impl Db {
         }
         self.conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
         Ok(())
+    }
+
+    /// What the database holds, as a SHA-256 over every row of every table (in rowid order) and
+    /// the schema version: the same for a copy made with `snapshot`, different after any change.
+    /// The sync compares it with the last copy sent to or taken from Dropbox, to notice changes
+    /// made while not syncing (by an older Ledgerly, say).
+    pub fn fingerprint(&self) -> Result<String> {
+        fingerprint(&self.conn)
+    }
+
+    /// `fingerprint` of the database file at `path`, read-only and whatever its schema version.
+    pub fn fingerprint_file(path: &Path) -> Result<String> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .with_context(|| format!("opening {}", path.display()))?;
+        fingerprint(&conn)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -1137,6 +1198,34 @@ mod tests {
         )
         .unwrap();
         db
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_content_not_the_file() {
+        let dir = std::env::temp_dir().join(format!("ledgerly-fingerprint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.db");
+        let mut db = Db::open(&path).unwrap();
+        db.replace_source("s", &[tx("1", "2024-01-05", "Food"), tx("2", "2024-01-06", "Rent")]).unwrap();
+        let before = db.fingerprint().unwrap();
+        // A compacted copy, the file itself, and a read-only opening all agree.
+        db.snapshot(&dir.join("copy.db")).unwrap();
+        assert_eq!(Db::fingerprint_file(&dir.join("copy.db")).unwrap(), before);
+        assert_eq!(Db::fingerprint_file(&path).unwrap(), before);
+        assert_eq!(Db::open_read_only(&path).unwrap().fingerprint().unwrap(), before);
+        // Any change shows; undoing it brings the fingerprint back.
+        let food = cat(&db, "Food");
+        db.set_archived(food.id, true).unwrap();
+        let changed = db.fingerprint().unwrap();
+        assert_ne!(changed, before);
+        assert_eq!(Db::fingerprint_file(&path).unwrap(), changed, "another connection sees the change too");
+        db.set_archived(food.id, false).unwrap();
+        assert_eq!(db.fingerprint().unwrap(), before);
+        drop(db);
+        // Reopening writes nothing that counts as a change.
+        assert_eq!(Db::open(&path).unwrap().fingerprint().unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

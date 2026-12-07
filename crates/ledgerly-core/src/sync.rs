@@ -254,6 +254,9 @@ pub struct Local {
     pub db_rev: Option<String>,
     /// Who is signed in, to show in Settings.
     pub account: String,
+    /// `Db::fingerprint` of the last copy sent to or taken from Dropbox: a local database that
+    /// no longer matches it was changed while not syncing.
+    pub db_sha: Option<String>,
 }
 
 impl Local {
@@ -268,11 +271,12 @@ impl Local {
             enabled: v["enabled"].as_bool().unwrap_or(false),
             db_rev: v["db_rev"].as_str().map(str::to_string),
             account: v["account"].as_str().unwrap_or("").to_string(),
+            db_sha: v["db_sha"].as_str().map(str::to_string),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = json!({ "enabled": self.enabled, "db_rev": self.db_rev, "account": self.account }).to_string();
+        let text = json!({ "enabled": self.enabled, "db_rev": self.db_rev, "account": self.account, "db_sha": self.db_sha }).to_string();
         let tmp = path.with_extension("json.part");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
@@ -582,7 +586,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sync.json");
         assert_eq!(Local::load(&path), Local::default());
-        let l = Local { enabled: true, db_rev: Some("rev1".into()), account: "A".into() };
+        let l = Local { enabled: true, db_rev: Some("rev1".into()), account: "A".into(), db_sha: Some("abc".into()) };
         l.save(&path).unwrap();
         assert_eq!(Local::load(&path), l);
         let _ = std::fs::remove_dir_all(&dir);
