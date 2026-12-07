@@ -1133,6 +1133,7 @@ fn push_budget(app: &AppWindow, st: &AppState) {
         *b.rows.borrow_mut() = rows.clone();
         ui.set_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_month_heads(ModelRc::new(VecModel::from(b.month_heads())));
+        ui.set_picked_head(b.picked_block());
         let stats = if b.years_view { b.year_stats(today) } else { b.month_stats(&totals, today) };
         ui.set_stats(ModelRc::new(VecModel::from(stats)));
         ui.set_subtitle(b.subtitle(today, &totals).into());
@@ -1356,7 +1357,17 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();
         let by = if st.budget.by_year() { 12 * delta } else { delta };
-        st.budget.month = st.budget.month.add(by);
+        st.budget.step(by);
+        st.budget.detail = None;
+        app.global::<BudgetUi>().set_message("".into());
+        push_budget(&app, &st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_head_clicked(move |k| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        st.budget.pick_block(k.max(0) as usize);
         st.budget.detail = None;
         app.global::<BudgetUi>().set_message("".into());
         push_budget(&app, &st);
@@ -1367,6 +1378,7 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();
         st.budget.month = Month::today();
+        st.budget.first = None;
         st.budget.detail = None;
         app.global::<BudgetUi>().set_message("".into());
         push_budget(&app, &st);

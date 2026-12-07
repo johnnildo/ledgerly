@@ -29,6 +29,9 @@ pub struct Budget {
     pub years_view: bool,
     /// How many month blocks fit the window.
     pub fit: usize,
+    /// The newest block on screen, kept when a block is clicked so the blocks stay put; None
+    /// lays them out from the picked month.
+    pub first: Option<Month>,
     pub detail: Option<Detail>,
     /// The group being renamed.
     pub renaming: Option<String>,
@@ -162,6 +165,7 @@ impl Budget {
             months_view: true,
             years_view: false,
             fit: 3,
+            first: None,
             detail: None,
             renaming: None,
             rows: RefCell::new(Vec::new()),
@@ -182,6 +186,7 @@ impl Budget {
     }
 
     pub fn set_view(&mut self, view: i32) {
+        self.first = None;
         self.year_view = view == 1;
         self.months_view = view == 2;
         self.years_view = view == 3;
@@ -193,17 +198,45 @@ impl Budget {
     }
 
     /// The blocks on screen, newest on the left: in the Months view the month after the picked
-    /// one (the next to plan), the picked one, then older ones; the same with years.
+    /// one (the next to plan), the picked one, then older ones; the same with years. After a
+    /// block is clicked they stay where they were, as long as the picked one is among them.
     pub fn shown_periods(&self) -> Vec<Period> {
         let n = self.fit.max(2) as i32;
         if self.months_view {
-            let first = self.month.add(1);
+            let first = self.first.filter(|f| self.month <= *f && self.month >= f.add(1 - n)).unwrap_or(self.month.add(1));
             (0..n).map(|i| Period::Month(first.add(-i))).collect()
         } else if self.years_view {
-            (0..n).map(|i| Period::Year(self.month.year + 1 - i)).collect()
+            let year = self.month.year;
+            let first = self.first.map(|f| f.year).filter(|f| year <= *f && year > *f - n).unwrap_or(year + 1);
+            (0..n).map(|i| Period::Year(first - i)).collect()
         } else {
             vec![Period::Month(self.month)]
         }
+    }
+
+    /// Picks the `k`th block of the Months or Years view, leaving the blocks where they are.
+    pub fn pick_block(&mut self, k: usize) {
+        let shown = self.shown_periods();
+        let (Some(newest), Some(picked)) = (shown.first(), shown.get(k)) else { return };
+        self.first = Some(match newest {
+            Period::Month(m) => *m,
+            Period::Year(y) => Month::new(*y, 1),
+        });
+        self.month = match picked {
+            Period::Month(m) => *m,
+            Period::Year(y) => Month::new(*y, self.month.month),
+        };
+    }
+
+    /// Moves the picked month by `by` months; blocks kept in place by a click move with it.
+    pub fn step(&mut self, by: i32) {
+        self.month = self.month.add(by);
+        self.first = self.first.map(|f| f.add(by));
+    }
+
+    /// Which block of the Months or Years view is the picked one.
+    pub fn picked_block(&self) -> i32 {
+        self.shown_periods().iter().position(|p| self.is_current(*p)).map_or(-1, |i| i as i32)
     }
 
     fn is_current(&self, p: Period) -> bool {
@@ -812,6 +845,24 @@ impl Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_a_block_picks_it_and_leaves_the_blocks_in_place() {
+        let mut b = Budget::new(Month::new(2026, 12));
+        b.fit = 4;
+        let months = |b: &Budget| b.shown_periods().into_iter().map(|p| match p { Period::Month(m) => m.month, Period::Year(y) => y as u32 }).collect::<Vec<_>>();
+        assert_eq!((months(&b), b.picked_block()), (vec![1, 12, 11, 10], 1));
+        b.pick_block(3);
+        assert_eq!((b.month, months(&b), b.picked_block()), (Month::new(2026, 10), vec![1, 12, 11, 10], 3), "October is picked where it was");
+        b.step(1);
+        assert_eq!((months(&b), b.picked_block()), (vec![2, 1, 12, 11], 3), "an arrow moves the blocks with the pick");
+        b.month = Month::new(2025, 1);
+        assert_eq!(months(&b)[0], 2, "a pick outside the blocks lays them out from it again");
+        b.set_view(3);
+        b.month = Month::new(2026, 12);
+        b.pick_block(2);
+        assert_eq!((b.month, months(&b), b.picked_block()), (Month::new(2025, 12), vec![2027, 2026, 2025, 2024], 2), "years too");
+    }
 
     #[test]
     fn amounts_read_well() {
