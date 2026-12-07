@@ -1,7 +1,7 @@
 import "fonts/InterVariable.ttf";
 import { CheckBox, ComboBox, ListView, Palette, Switch } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, CategoryChip, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, MenuButton, MenuItem, NavItem, PrimaryButton, StatCard, TipLayer, TipUi } from "widgets.slint";
+import { Banner, Card, CategoryChip, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, MenuButton, MenuItem, NavItem, PrimaryButton, StatCard, TipLayer, TipUi, InfoTip } from "widgets.slint";
 import { CategoryPicker, PickRow } from "category-picker.slint";
 import { AttachmentsPanel, AttRow, Preview } from "attachments-panel.slint";
 import { AttachmentsPage, AllAttRow } from "attachments-page.slint";
@@ -1236,12 +1236,10 @@ export component AppWindow inherits Window {
                                 padding: 14px;
                                 padding-left: 20px;
                                 spacing: 16px;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals.";
-                                    font-size: Theme.font-sm;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
+                                Rectangle { horizontal-stretch: 1; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    InfoTip { text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals."; }
                                 }
                                 Switch {
                                     text: "Show archived";
@@ -1603,7 +1601,13 @@ export component AppWindow inherits Window {
                     spacing: 10px;
                     Text { width: 220px; text: "CATEGORY"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
                     Text { horizontal-stretch: 1; text: "MEMO"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-                    Text { width: 130px; text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        width: 130px;
+                        spacing: 6px;
+                        alignment: start;
+                        Text { text: "AMOUNT"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; vertical-alignment: center; }
+                        InfoTip { text: "Amounts go the same way as the transaction. The last line takes what is left until you type in it."; }
+                    }
                     Rectangle { width: 32px; }
                 }
                 for line[i] in root.parts-rows: HorizontalLayout {
@@ -1661,12 +1665,6 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         wrap: word-wrap;
                     }
-                }
-                Text {
-                    text: "Amounts go the same way as the transaction. The last line takes what is left until you type in it.";
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
                 }
                 if root.parts-message != "": Banner { text: root.parts-message; warning: true; }
                 HorizontalLayout {
