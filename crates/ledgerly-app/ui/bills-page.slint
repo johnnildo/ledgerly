@@ -1,6 +1,6 @@
 import { ComboBox, ListView, Switch } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InfoTip, InputField, PrimaryButton } from "widgets.slint";
 import { Stat, StatTile } from "budget-page.slint";
 
 // state: 0 coming up, 1 paid, 2 late, 3 nothing this month.
@@ -73,9 +73,13 @@ component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
     spacing: 6px;
-    Text { text: root.label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Text { text: root.label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; vertical-alignment: center; }
+        if root.hint != "": InfoTip { text: root.hint; }
+    }
     @children
-    if root.hint != "": Text { text: root.hint; font-size: Theme.font-xs; color: Theme.text-faint; wrap: word-wrap; }
 }
 
 component StatusPill inherits Rectangle {
@@ -105,7 +109,15 @@ export component BillsPage inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 4px;
-            Text { text: "Bills"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Bills"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                VerticalLayout {
+                    alignment: center;
+                    InfoTip { text: "Scheduled payments and paycheques. They fill the budget's plan and are ticked off when an imported transaction matches."; }
+                }
+            }
             Text { text: BillsUi.summary; font-size: Theme.font-md; color: Theme.text-muted; }
         }
         VerticalLayout {
@@ -124,17 +136,6 @@ export component BillsPage inherits VerticalLayout {
     Card {
         vertical-stretch: 1;
         VerticalLayout {
-            HorizontalLayout {
-                padding: 14px;
-                padding-left: 20px;
-                Text {
-                    text: "Scheduled payments and paycheques. They fill the budget's plan and are ticked off when an imported transaction matches.";
-                    font-size: Theme.font-sm;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-            }
-            Divider { }
             Rectangle {
                 height: 38px;
                 background: Theme.surface-alt;
@@ -221,23 +222,16 @@ export component BillFields inherits VerticalLayout {
         }
         Field {
             label: "AMOUNT IS";
+            hint: BillsUi.e-kind == 2
+                ? "The bill's dates are the days you pay; each pays the statement that closed before. Once a statement has closed its amount is known (the card's balance that day, less what you paid since); before that it is estimated from the cycle's charges, the card's bills and your usual spending."
+                : BillsUi.e-kind == 1
+                ? "Estimated: the shared account's balance, its fixed bills still to come, and what the shared categories below usually add for the rest of the period. It counts as paid when the shared account records the payment."
+                : "";
             ComboBox {
                 model: BillsUi.settle-choices;
                 current-index <=> BillsUi.e-settles;
                 selected => { BillsUi.settles-changed(self.current-index); }
             }
-        }
-        if BillsUi.e-kind == 2: Text {
-            text: "The bill's dates are the days you pay; each pays the statement that closed before. Once a statement has closed its amount is known (the card's balance that day, less what you paid since); before that it is estimated from the cycle's charges, the card's bills and your usual spending.";
-            font-size: Theme.font-xs;
-            color: Theme.text-faint;
-            wrap: word-wrap;
-        }
-        if BillsUi.e-kind == 1: Text {
-            text: "Estimated: the shared account's balance, its fixed bills still to come, and what the shared categories below usually add for the rest of the period. It counts as paid when the shared account records the payment.";
-            font-size: Theme.font-xs;
-            color: Theme.text-faint;
-            wrap: word-wrap;
         }
         if BillsUi.e-kind == 0: HorizontalLayout {
             spacing: 12px;
@@ -267,6 +261,7 @@ export component BillFields inherits VerticalLayout {
             Field {
                 horizontal-stretch: 1;
                 label: "FIRST DATE";
+                hint: "Monthly bills fall on the first date's day; the 31st means the last day of each month.";
                 InputField { text <=> BillsUi.e-start; placeholder: "2026-12-01"; }
             }
             Field {
@@ -274,12 +269,6 @@ export component BillFields inherits VerticalLayout {
                 label: "ENDS (OPTIONAL)";
                 InputField { text <=> BillsUi.e-until; placeholder: "2027-06-30"; }
             }
-        }
-        Text {
-            text: "Monthly bills fall on the first date's day; the 31st means the last day of each month.";
-            font-size: Theme.font-xs;
-            color: Theme.text-faint;
-            wrap: word-wrap;
         }
         HorizontalLayout {
             spacing: 12px;
@@ -311,12 +300,11 @@ export component BillFields inherits VerticalLayout {
         if BillsUi.e-kind == 1: VerticalLayout {
             vertical-stretch: 1;
             spacing: 6px;
-            Text { text: "SHARED CATEGORIES · USUAL PER MONTH"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
-            Text {
-                text: "Tick what you split through this account. Leave the amount empty to use the last three months, or type your own.";
-                font-size: Theme.font-xs;
-                color: Theme.text-faint;
-                wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text { text: "SHARED CATEGORIES · USUAL PER MONTH"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; vertical-alignment: center; }
+                InfoTip { text: "Tick what you split through this account. Leave the amount empty to use the last three months, or type your own."; }
             }
             ListView {
                 vertical-stretch: 1;

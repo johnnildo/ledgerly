@@ -1,6 +1,6 @@
 import { AboutSlint, ComboBox, ListView, Switch } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, GhostButton, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
+import { Banner, Card, Divider, GhostButton, Icon, IconButton, InfoTip, InputField, PrimaryButton } from "widgets.slint";
 
 // A Splitwise group and the account its expenses go to.
 export struct GroupRow {
@@ -120,12 +120,14 @@ export component SettingsPage inherits VerticalLayout {
         VerticalLayout {
             padding: 20px;
             spacing: 14px;
-            Text { text: "Splitwise"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
-            Text {
-                text: "Each group you import becomes an account whose balance is what the group says is owed either way. The Register's Import menu brings them in, and right-clicking a transaction splits it with a group. Get an API key under \"Your apps\" on secure.splitwise.com.";
-                font-size: Theme.font-sm;
-                color: Theme.text-muted;
-                wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Splitwise"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                VerticalLayout {
+                    alignment: center;
+                    InfoTip { text: "Each group you import becomes an account whose balance is what the group says is owed either way. The Register's Import menu brings them in, and right-clicking a transaction splits it with a group. Get an API key under \"Your apps\" on secure.splitwise.com."; }
+                }
             }
             HorizontalLayout {
                 spacing: 10px;
@@ -153,7 +155,12 @@ export component SettingsPage inherits VerticalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     spacing: 6px;
-                    Text { text: "YOU ARE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text { text: "YOU ARE"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; vertical-alignment: center; }
+                        if SettingsUi.person-note != "": InfoTip { text: SettingsUi.person-note; }
+                    }
                     ComboBox {
                         width: 240px;
                         model: SettingsUi.people;
@@ -161,29 +168,18 @@ export component SettingsPage inherits VerticalLayout {
                         selected => { SettingsUi.person-picked(self.current-index); }
                     }
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    text: SettingsUi.person-note;
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
-                    vertical-alignment: bottom;
-                }
             }
             HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     spacing: 6px;
-                    Text { text: "IMPORT EXPENSES FROM"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text { text: "IMPORT EXPENSES FROM"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; vertical-alignment: center; }
+                        InfoTip { text: "A date, as 2025-01-31, leaves older expenses alone: useful when they are in Ledgerly some other way. Empty imports everything."; }
+                    }
                     InputField { width: 160px; text <=> SettingsUi.since; placeholder: "All of history"; edited(t) => { SettingsUi.since-edited(); } }
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: "A date, as 2025-01-31, leaves older expenses alone: useful when they are in Ledgerly some other way. Empty imports everything.";
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
-                    vertical-alignment: bottom;
                 }
             }
             HorizontalLayout {
@@ -288,13 +284,9 @@ export component SettingsPage inherits VerticalLayout {
                 alignment: start;
                 if !SyncUi.connected: PrimaryButton { text: "Connect Dropbox"; enabled: SyncUi.has-key; clicked => { SyncUi.connect(); } }
                 if SyncUi.connected: GhostButton { text: "Disconnect"; height: 36px; clicked => { SyncUi.disconnect(); } }
-                Text {
-                    text: "One computer at a time changes the database; the others can look. Ledgerly only sees its own folder, Apps/Ledgerly Finance.";
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    InfoTip { text: "One computer at a time changes the database; the others can look. Ledgerly only sees its own folder, Apps/Ledgerly Finance."; }
                 }
             }
         }
@@ -390,7 +382,12 @@ export component SplitDialog inherits Rectangle {
         }
         VerticalLayout {
             spacing: 6px;
-            Text { text: SplitUi.owe-label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; overflow: elide; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text { text: SplitUi.owe-label; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; overflow: elide; vertical-alignment: center; }
+                if !SplitUi.note-warning && SplitUi.note != "": InfoTip { text: SplitUi.note; }
+            }
             HorizontalLayout {
                 spacing: 8px;
                 share := InputField {
@@ -411,10 +408,11 @@ export component SplitDialog inherits Rectangle {
                 }
             }
         }
-        Text {
+        // A warning stays in sight; the usual explanation is behind the (i) by the share.
+        if SplitUi.note-warning: Text {
             text: SplitUi.note;
             font-size: Theme.font-xs;
-            color: SplitUi.note-warning ? Theme.warning : Theme.text-faint;
+            color: Theme.warning;
             wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }

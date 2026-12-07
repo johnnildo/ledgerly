@@ -1,6 +1,6 @@
 import { ComboBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, HeaderCell, Icon, InputField } from "widgets.slint";
+import { Banner, Card, Divider, HeaderCell, Icon, InfoTip, InputField } from "widgets.slint";
 import { Stat, StatTile, Segment } from "budget-page.slint";
 import { BillsUi } from "bills-page.slint";
 
@@ -104,7 +104,18 @@ export component CashflowPage inherits VerticalLayout {
                     padding-right: 20px;
                     spacing: 16px;
                     HeaderCell { width: 110px; text: "DATE"; }
-                    HeaderCell { horizontal-stretch: 1; text: "EXPECTED"; }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+                        alignment: start;
+                        HeaderCell { width: 72px; text: "EXPECTED"; }
+                        VerticalLayout {
+                            alignment: center;
+                            InfoTip {
+                                text: "Unpaid bills on this account in date order; late ones count today. ≈ marks an estimate: a settle-up (the shared account's balance, its bills still to come, the shared categories' usual spending) or a card statement that has not closed yet (charges so far, the card's bills, usual spending). A closed statement is exact. Click a line to edit its bill.";
+                            }
+                        }
+                    }
                     HeaderCell { width: 140px; text: "AMOUNT"; align: right; }
                     HeaderCell { width: 140px; text: "BALANCE AFTER"; align: right; }
                 }
@@ -189,17 +200,6 @@ export component CashflowPage inherits VerticalLayout {
                         background: Theme.border;
                         opacity: 0.6;
                     }
-                }
-            }
-            Divider { }
-            HorizontalLayout {
-                padding: 10px;
-                padding-left: 20px;
-                Text {
-                    text: "Unpaid bills on this account in date order; late ones count today. ≈ marks an estimate: a settle-up (the shared account's balance, its bills still to come, the shared categories' usual spending) or a card statement that has not closed yet (charges so far, the card's bills, usual spending). A closed statement is exact. Click a line to edit its bill.";
-                    font-size: Theme.font-xs;
-                    color: Theme.text-faint;
-                    wrap: word-wrap;
                 }
             }
         }
