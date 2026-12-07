@@ -9,6 +9,8 @@ thread_local! {
 }
 
 pub fn show(app: &AppWindow, text: SharedString) {
+    // SQLite refused a change because the database is open read-only (Dropbox): say why.
+    let text = if text.contains("readonly database") { format!("Not saved. {}", crate::sync_ui::readonly_text(app)).into() } else { text };
     crate::applog::info(&text);
     // Long messages (errors, mostly) need longer to read.
     let secs = (5 + text.chars().count() / 25).min(15) as u64;

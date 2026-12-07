@@ -44,6 +44,34 @@ export global SettingsUi {
     callback open-log();
 }
 
+// Dropbox sync: the banner over the pages and the Settings card.
+export global SyncUi {
+    // Over the pages while the database is read-only or changing hands; empty otherwise.
+    in property <string> banner;
+    in property <bool> banner-warning;
+    // The banner's button ("Take over", "Try again"); empty for none.
+    in property <string> action;
+    callback act();
+    // Why a change was refused while read-only.
+    in property <string> readonly-why;
+    // The sidebar's line under the version: "Dropbox · saved 21:19"; empty when not connected.
+    // Tone: 0 fine, 1 working, 2 needs attention.
+    in property <string> side;
+    in property <int> side-tone;
+    // The Settings card.
+    in property <string> status;
+    in property <bool> connected;
+    in property <string> account;
+    in property <string> device;
+    // This build can connect (it was built with a Dropbox app key).
+    in property <bool> has-key;
+    // Dropbox has a database already: which copy to use.
+    in property <bool> choice-open;
+    callback connect();
+    callback disconnect();
+    callback choose(bool);
+}
+
 // Splitting one transaction with a Splitwise group.
 export global SplitUi {
     in-out property <bool> open;
@@ -222,6 +250,51 @@ export component SettingsPage inherits VerticalLayout {
                     icon: SettingsUi.dirty ? "" : Icons.check;
                     enabled: SettingsUi.dirty;
                     clicked => { SettingsUi.save(); }
+                }
+            }
+        }
+    }
+
+    Card {
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: "Dropbox"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+            Text {
+                text: SyncUi.status;
+                font-size: Theme.font-md;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            if SyncUi.connected && SyncUi.account != "": Text {
+                text: "Signed in as " + SyncUi.account + " · this computer is " + SyncUi.device;
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                wrap: word-wrap;
+            }
+            if SyncUi.choice-open: HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                PrimaryButton { text: "Use the copy in Dropbox"; clicked => { SyncUi.choose(true); } }
+                GhostButton { text: "Replace it with this computer's"; height: 36px; clicked => { SyncUi.choose(false); } }
+            }
+            if SyncUi.choice-open: Text {
+                text: "Either way, this computer's database is backed up first.";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+            }
+            if !SyncUi.choice-open: HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                if !SyncUi.connected: PrimaryButton { text: "Connect Dropbox"; enabled: SyncUi.has-key; clicked => { SyncUi.connect(); } }
+                if SyncUi.connected: GhostButton { text: "Disconnect"; height: 36px; clicked => { SyncUi.disconnect(); } }
+                Text {
+                    text: "One computer at a time changes the database; the others can look. Ledgerly only sees its own folder, Apps/Ledgerly Finance.";
+                    font-size: Theme.font-xs;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
                 }
             }
         }

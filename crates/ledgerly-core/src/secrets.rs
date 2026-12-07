@@ -9,6 +9,8 @@
 use anyhow::Result;
 
 pub const SPLITWISE: [(&str, &str); 2] = [("service", "splitwise"), ("account", "api_token")];
+/// Dropbox's refresh token for Ledgerly's sync.
+pub const DROPBOX: [(&str, &str); 2] = [("service", "ledgerly-dropbox"), ("account", "refresh_token")];
 
 #[cfg(target_os = "linux")]
 mod store {

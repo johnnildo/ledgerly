@@ -49,6 +49,7 @@ pub struct AppState {
     pub bill_shared: Vec<SharedChoice>,
     pub imports: Imports,
     pub splitwise: crate::splitwise_ui::SwState,
+    pub sync: crate::sync_ui::SyncState,
     pub reports: crate::reports_ui::ReportsState,
     /// The transaction the delete confirmation is about.
     pub delete_tx: Option<String>,
@@ -107,6 +108,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         bill_shared: Vec::new(),
         imports: Imports::default(),
         splitwise: Default::default(),
+        sync: crate::sync_ui::SyncState { db_path: db_path.to_path_buf(), attachments_dir: attachments_dir.to_path_buf(), ..Default::default() },
         reports: Default::default(),
         delete_tx: None,
         delete_many: Vec::new(),
@@ -186,6 +188,15 @@ pub fn after_import(app: &AppWindow, st: &mut AppState) {
     push_accounts(app, st);
     push_upcoming(app, st);
     crate::splitwise_ui::push_ready(app, st);
+}
+
+/// After the database itself was swapped or reopened (Dropbox): everything is read again.
+pub fn reload_pages(app: &AppWindow, st: &mut AppState) {
+    after_import(app, st);
+    if let Ok(d) = st.db.budget_data() {
+        st.budget.data = d;
+    }
+    push_budget(app, st);
 }
 
 fn push_register(app: &AppWindow, st: &AppState, took: Duration) {

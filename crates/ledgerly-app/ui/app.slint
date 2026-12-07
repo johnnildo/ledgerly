@@ -10,10 +10,10 @@ import { BillsPage, BillFields, BillsUi, BillRow, SharedRow } from "bills-page.s
 import { CashflowPage, CashflowUi, FlowRow } from "cashflow-page.slint";
 import { ImportDialog, ImportUi, ImportLine } from "import-dialog.slint";
 import { FormDialog } from "form-dialog.slint";
-import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow } from "settings-page.slint";
+import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow, SyncUi } from "settings-page.slint";
 import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
 
-export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow }
+export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow }
 
 export struct TxRow {
     date: string,
@@ -378,6 +378,19 @@ export component AppWindow inherits Window {
                         spacing: 1px;
                         Text { text: "Ledgerly"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
                         Text { text: "Personal finance"; font-size: Theme.font-xs; color: Theme.text-muted; }
+                        // Which version is running, at a glance.
+                        Text { text: "Version " + SettingsUi.version; font-size: Theme.font-xs; color: Theme.text-faint; }
+                        // Dropbox at a glance; a click opens its card in Settings.
+                        if SyncUi.side != "": Text {
+                            text: SyncUi.side;
+                            font-size: Theme.font-xs;
+                            overflow: elide;
+                            color: SyncUi.side-tone == 2 ? Theme.warning : SyncUi.side-tone == 1 ? Theme.accent : Theme.text-faint;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.page = 7; }
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -584,949 +597,975 @@ export component AppWindow inherits Window {
 
         // Pages. The explicit limits keep this area as wide as the window: otherwise it takes
         // its size from the pages inside and can end up narrower than the window.
-        Rectangle {
+        VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
             max-width: 100000px;
-            min-height: 0px;
-            max-height: 100000px;
-
-            // ---- Register ----
-            VerticalLayout {
-                visible: root.page == 0;
-                padding: Theme.page-padding;
-                spacing: 20px;
-
+            // Dropbox: read-only, changing hands, or checking at start.
+            if SyncUi.banner != "": Rectangle {
+                background: SyncUi.banner-warning ? Theme.warning-soft : Theme.info-soft;
                 HorizontalLayout {
+                    padding-left: Theme.page-padding;
+                    padding-right: Theme.page-padding;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
                     spacing: 12px;
-                    VerticalLayout {
+                    Text {
                         horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-                        Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                        text: SyncUi.banner;
+                        font-size: Theme.font-md;
+                        color: SyncUi.banner-warning ? Theme.warning : Theme.text;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        import-button := MenuButton {
-                            text: "Import";
-                            icon: Icons.import;
-                            open: root.import-open;
-                            clicked => { root.import-open = !root.import-open; }
+                    if SyncUi.action != "": GhostButton { text: SyncUi.action; height: 32px; clicked => { SyncUi.act(); } }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                max-width: 100000px;
+                min-height: 0px;
+                max-height: 100000px;
+
+                // ---- Register ----
+                VerticalLayout {
+                    visible: root.page == 0;
+                    padding: Theme.page-padding;
+                    spacing: 20px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                            Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            import-button := MenuButton {
+                                text: "Import";
+                                icon: Icons.import;
+                                open: root.import-open;
+                                clicked => { root.import-open = !root.import-open; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PrimaryButton {
+                                text: "New transaction";
+                                icon: Icons.plus;
+                                clicked => { root.new-start(); }
+                            }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        PrimaryButton {
-                            text: "New transaction";
-                            icon: Icons.plus;
-                            clicked => { root.new-start(); }
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        StatCard { label: "TRANSACTIONS"; value: root.stat-count; note: "matching the search"; }
+                        StatCard { label: "MONEY IN"; value: root.stat-in; value-color: Theme.positive; note: "excluding transfers and equity"; }
+                        StatCard { label: "MONEY OUT"; value: root.stat-out; note: "excluding transfers and equity"; }
+                        StatCard {
+                            label: "NET";
+                            value: root.stat-net;
+                            value-color: root.stat-net-positive ? Theme.positive : Theme.negative;
+                            note: "in minus out";
                         }
                     }
-                }
 
-                HorizontalLayout {
-                    spacing: 14px;
-                    StatCard { label: "TRANSACTIONS"; value: root.stat-count; note: "matching the search"; }
-                    StatCard { label: "MONEY IN"; value: root.stat-in; value-color: Theme.positive; note: "excluding transfers and equity"; }
-                    StatCard { label: "MONEY OUT"; value: root.stat-out; note: "excluding transfers and equity"; }
-                    StatCard {
-                        label: "NET";
-                        value: root.stat-net;
-                        value-color: root.stat-net-positive ? Theme.positive : Theme.negative;
-                        note: "in minus out";
-                    }
-                }
-
-                Card {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        if root.reg-upcoming != "": Rectangle {
-                            height: 36px;
-                            background: Theme.info-soft;
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            if root.reg-upcoming != "": Rectangle {
+                                height: 36px;
+                                background: Theme.info-soft;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon { data: Icons.calendar; width: 14px; height: 14px; color: Theme.accent; }
+                                    }
+                                    Text {
+                                        text: root.reg-upcoming;
+                                        font-size: Theme.font-sm;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.page = 5; }
+                                }
+                            }
                             HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                spacing: 8px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon { data: Icons.calendar; width: 14px; height: 14px; color: Theme.accent; }
+                                padding: 14px;
+                                spacing: 12px;
+                                reg-search-box := InputField {
+                                    horizontal-stretch: 1;
+                                    icon: Icons.search;
+                                    placeholder: "Search payee, memo, category or account";
+                                    text <=> root.reg-search;
+                                    edited(text) => { root.filter-changed(text); }
+                                    // Down moves into the list, on the selected row or the first.
+                                    catch-down: true;
+                                    down-pressed => {
+                                        if root.rows.length > 0 {
+                                            reg-keys.focus();
+                                            if root.selected < 0 || root.selected >= root.rows.length {
+                                                reg-keys.move-to(0, false);
+                                            } else {
+                                                reg-keys.reveal(root.selected);
+                                            }
+                                        }
+                                    }
+                                }
+                                // Only transactions without a category; amber while there are any.
+                                uncat := Rectangle {
+                                    width: uncat-label.preferred-width + 24px;
+                                    height: 36px;
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: root.reg-uncategorised-only ? Theme.accent
+                                        : (root.uncategorised-count > 0 ? Theme.warning : Theme.border);
+                                    background: root.reg-uncategorised-only ? Theme.accent-soft
+                                        : (uncat-touch.has-hover ? Theme.hover : (root.uncategorised-count > 0 ? Theme.warning-soft : transparent));
+                                    uncat-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.reg-uncategorised-only = !root.reg-uncategorised-only;
+                                            root.reg-uncategorised-toggled();
+                                        }
+                                    }
+                                    uncat-label := Text {
+                                        text: "Uncategorised · " + root.uncategorised-count;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                        color: root.reg-uncategorised-only ? Theme.accent
+                                            : (root.uncategorised-count > 0 ? Theme.warning : Theme.text-muted);
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                                 Text {
-                                    text: root.reg-upcoming;
+                                    text: root.shown;
                                     font-size: Theme.font-sm;
-                                    color: Theme.text;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.page = 5; }
-                            }
-                        }
-                        HorizontalLayout {
-                            padding: 14px;
-                            spacing: 12px;
-                            reg-search-box := InputField {
-                                horizontal-stretch: 1;
-                                icon: Icons.search;
-                                placeholder: "Search payee, memo, category or account";
-                                text <=> root.reg-search;
-                                edited(text) => { root.filter-changed(text); }
-                                // Down moves into the list, on the selected row or the first.
-                                catch-down: true;
-                                down-pressed => {
-                                    if root.rows.length > 0 {
-                                        reg-keys.focus();
-                                        if root.selected < 0 || root.selected >= root.rows.length {
-                                            reg-keys.move-to(0, false);
-                                        } else {
-                                            reg-keys.reveal(root.selected);
-                                        }
-                                    }
-                                }
-                            }
-                            // Only transactions without a category; amber while there are any.
-                            uncat := Rectangle {
-                                width: uncat-label.preferred-width + 24px;
-                                height: 36px;
-                                border-radius: Theme.radius-sm;
-                                border-width: 1px;
-                                border-color: root.reg-uncategorised-only ? Theme.accent
-                                    : (root.uncategorised-count > 0 ? Theme.warning : Theme.border);
-                                background: root.reg-uncategorised-only ? Theme.accent-soft
-                                    : (uncat-touch.has-hover ? Theme.hover : (root.uncategorised-count > 0 ? Theme.warning-soft : transparent));
-                                uncat-touch := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.reg-uncategorised-only = !root.reg-uncategorised-only;
-                                        root.reg-uncategorised-toggled();
-                                    }
-                                }
-                                uncat-label := Text {
-                                    text: "Uncategorised · " + root.uncategorised-count;
-                                    font-size: Theme.font-sm;
-                                    font-weight: 600;
-                                    color: root.reg-uncategorised-only ? Theme.accent
-                                        : (root.uncategorised-count > 0 ? Theme.warning : Theme.text-muted);
-                                    horizontal-alignment: center;
+                                    color: Theme.text-muted;
                                     vertical-alignment: center;
                                 }
                             }
-                            Text {
-                                text: root.shown;
-                                font-size: Theme.font-sm;
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Divider { }
-                        Rectangle {
-                            height: 38px;
-                            background: Theme.surface-alt;
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                spacing: root.gap;
-                                HeaderCell { width: root.w-date; text: "DATE"; column: 0; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                HeaderCell { horizontal-stretch: 1; text: "DESCRIPTION"; column: 2; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                HeaderCell { width: root.w-account; text: "ACCOUNT"; column: 1; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                cat-header := HeaderCell { width: root.w-category; text: "CATEGORY"; column: 3; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                HeaderCell { width: root.w-amount; text: "AMOUNT"; column: 5; align: right; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                att-header := Rectangle { width: 32px; }
-                            }
-                        }
-                        Divider { }
-
-                        // Ctrl+V on the selected transaction attaches copied files or a screenshot.
-                        // Up and Down move the selection (with Shift, they extend it), Enter opens
-                        // the category list and Delete deletes.
-                        reg-keys := FocusScope {
-                          vertical-stretch: 1;
-                          // The category list was opened from here: focus comes back when it closes.
-                          property <bool> refocus;
-                          property <bool> picker-shown: root.picker-open;
-                          // The moving end of a Shift range; the selected row is where it started.
-                          property <int> cursor: -1;
-                          changed picker-shown => {
-                              if !self.picker-shown && self.refocus {
-                                  self.refocus = false;
-                                  self.focus();
-                              }
-                          }
-
-                          // Scrolls row `i` into view.
-                          public function reveal(i: int) {
-                              if i * Theme.row-height < -root.list-viewport-y {
-                                  root.list-viewport-y = -i * Theme.row-height;
-                              } else if (i + 1) * Theme.row-height > -root.list-viewport-y + reg-list.visible-height {
-                                  root.list-viewport-y = -((i + 1) * Theme.row-height - reg-list.visible-height);
-                              }
-                          }
-
-                          // Selects row `i` as a click would; `extend` as a Shift+click.
-                          public function move-to(i: int, extend: bool) {
-                              self.cursor = i;
-                              root.row-clicked(i, false, extend);
-                              self.reveal(i);
-                          }
-
-                          // Opens the category list on the selected row, as a click on its category.
-                          function open-category() {
-                              if root.selected < 0 || root.selected >= root.rows.length {
-                                  return;
-                              }
-                              self.reveal(root.selected);
-                              root.picker-marked = root.rows[root.selected].marked && root.mark-count >= 2;
-                              if !root.picker-marked && root.rows[root.selected].split {
-                                  root.parts-start(root.selected);
-                                  return;
-                              }
-                              root.picker-x = cat-header.absolute-position.x;
-                              root.picker-cell-top = reg-list.absolute-position.y + root.selected * Theme.row-height + root.list-viewport-y + 6px;
-                              root.picker-cell-bottom = root.picker-cell-top + Theme.row-height - 12px;
-                              self.refocus = true;
-                              root.picker-opened();
-                              root.picker-open = true;
-                          }
-
-                          key-pressed(event) => {
-                              if (event.text == Key.UpArrow || event.text == Key.DownArrow) && root.rows.length > 0 && !event.modifiers.control {
-                                  let up = event.text == Key.UpArrow;
-                                  // From the end of the range while several rows are picked.
-                                  let from = root.mark-count >= 2 && self.cursor >= 0 && self.cursor < root.rows.length ? self.cursor : root.selected;
-                                  if from < 0 || from >= root.rows.length {
-                                      self.move-to(up ? root.rows.length - 1 : 0, false);
-                                  } else {
-                                      self.move-to(max(0, min(root.rows.length - 1, from + (up ? -1 : 1))), event.modifiers.shift);
-                                  }
-                                  return accept;
-                              }
-                              if event.text == Key.Return && root.selected >= 0 {
-                                  self.open-category();
-                                  return accept;
-                              }
-                              if event.text == Key.Delete {
-                                  if root.mark-count >= 2 {
-                                      root.marked-delete-start();
-                                      return accept;
-                                  }
-                                  if root.selected >= 0 && root.selected < root.rows.length {
-                                      root.delete-start(root.selected);
-                                      return accept;
-                                  }
-                              }
-                              if event.modifiers.control && (event.text == "v" || event.text == "V") && root.selected >= 0 {
-                                  root.att-opened(root.selected);
-                                  root.att-open = true;
-                                  root.att-paste();
-                                  return accept;
-                              }
-                              if event.modifiers.control && (event.text == "a" || event.text == "A") {
-                                  root.mark-all();
-                                  return accept;
-                              }
-                              if event.text == Key.Escape && root.mark-count > 0 {
-                                  root.marks-clear();
-                                  return accept;
-                              }
-                              reject
-                          }
-                          reg-list := ListView {
-                            width: 100%;
-                            height: 100%;
-                            content-y <=> root.list-viewport-y;
-                            for row[i] in root.rows: Rectangle {
-                                // Hovering the origin icon explains it. The icon has no TouchArea of
-                                // its own, so a click on it still selects the row.
-                                property <length> icon-x: origin-icon.absolute-position.x - self.absolute-position.x;
-                                property <length> icon-y: origin-icon.absolute-position.y - self.absolute-position.y;
-                                property <bool> origin-hover: row.origin != 0 && touch.has-hover
-                                    && touch.mouse-x >= self.icon-x - 4px && touch.mouse-x <= self.icon-x + 17px
-                                    && touch.mouse-y >= self.icon-y - 4px && touch.mouse-y <= self.icon-y + 17px;
-                                // The modifiers held when the button went down, for the click.
-                                property <bool> with-ctrl;
-                                property <bool> with-shift;
-                                height: Theme.row-height;
-                                background: (root.mark-count > 0 ? row.marked : i == root.selected) ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
-
-                                touch := TouchArea {
-                                    clicked => {
-                                        reg-keys.cursor = i;
-                                        root.row-clicked(i, with-ctrl, with-shift);
-                                        reg-keys.focus();
-                                    }
-                                    double-clicked => {
-                                        root.selected = i;
-                                        root.edit-start(i);
-                                    }
-                                    pointer-event(e) => {
-                                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
-                                            with-ctrl = e.modifiers.control || e.modifiers.meta;
-                                            with-shift = e.modifiers.shift;
-                                        }
-                                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                            // On a picked row the menu acts on all the picked rows.
-                                            if !(row.marked && root.mark-count >= 2) {
-                                                root.row-clicked(i, false, false);
-                                            }
-                                            root.ctx-x = self.absolute-position.x + self.mouse-x;
-                                            root.ctx-y = self.absolute-position.y + self.mouse-y;
-                                            root.ctx-open = true;
-                                        }
-                                    }
-                                }
+                            Divider { }
+                            Rectangle {
+                                height: 38px;
+                                background: Theme.surface-alt;
                                 HorizontalLayout {
                                     padding-left: 20px;
                                     padding-right: 20px;
                                     spacing: root.gap;
-                                    Text {
-                                        width: root.w-date;
-                                        text: row.date;
-                                        font-size: Theme.font-sm;
-                                        color: Theme.text-muted;
-                                        vertical-alignment: center;
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        spacing: 2px;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            Text {
-                                                text: row.payee;
-                                                font-size: Theme.font-md;
-                                                font-weight: 550;
-                                                color: Theme.text;
-                                                overflow: elide;
-                                                horizontal-stretch: 0;
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                origin-icon := Icon {
-                                                    data: row.origin == 1 ? Icons.hand : Icons.pencil;
-                                                    visible: row.origin != 0;
-                                                    color: origin-hover ? Theme.text : Theme.text-faint;
-                                                    width: row.origin != 0 ? 13px : 0px;
-                                                    height: 13px;
-                                                }
-                                            }
-                                            Rectangle { horizontal-stretch: 1; }
+                                    HeaderCell { width: root.w-date; text: "DATE"; column: 0; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    HeaderCell { horizontal-stretch: 1; text: "DESCRIPTION"; column: 2; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    HeaderCell { width: root.w-account; text: "ACCOUNT"; column: 1; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    cat-header := HeaderCell { width: root.w-category; text: "CATEGORY"; column: 3; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    HeaderCell { width: root.w-amount; text: "AMOUNT"; column: 5; align: right; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    att-header := Rectangle { width: 32px; }
+                                }
+                            }
+                            Divider { }
+
+                            // Ctrl+V on the selected transaction attaches copied files or a screenshot.
+                            // Up and Down move the selection (with Shift, they extend it), Enter opens
+                            // the category list and Delete deletes.
+                            reg-keys := FocusScope {
+                              vertical-stretch: 1;
+                              // The category list was opened from here: focus comes back when it closes.
+                              property <bool> refocus;
+                              property <bool> picker-shown: root.picker-open;
+                              // The moving end of a Shift range; the selected row is where it started.
+                              property <int> cursor: -1;
+                              changed picker-shown => {
+                                  if !self.picker-shown && self.refocus {
+                                      self.refocus = false;
+                                      self.focus();
+                                  }
+                              }
+
+                              // Scrolls row `i` into view.
+                              public function reveal(i: int) {
+                                  if i * Theme.row-height < -root.list-viewport-y {
+                                      root.list-viewport-y = -i * Theme.row-height;
+                                  } else if (i + 1) * Theme.row-height > -root.list-viewport-y + reg-list.visible-height {
+                                      root.list-viewport-y = -((i + 1) * Theme.row-height - reg-list.visible-height);
+                                  }
+                              }
+
+                              // Selects row `i` as a click would; `extend` as a Shift+click.
+                              public function move-to(i: int, extend: bool) {
+                                  self.cursor = i;
+                                  root.row-clicked(i, false, extend);
+                                  self.reveal(i);
+                              }
+
+                              // Opens the category list on the selected row, as a click on its category.
+                              function open-category() {
+                                  if root.selected < 0 || root.selected >= root.rows.length {
+                                      return;
+                                  }
+                                  self.reveal(root.selected);
+                                  root.picker-marked = root.rows[root.selected].marked && root.mark-count >= 2;
+                                  if !root.picker-marked && root.rows[root.selected].split {
+                                      root.parts-start(root.selected);
+                                      return;
+                                  }
+                                  root.picker-x = cat-header.absolute-position.x;
+                                  root.picker-cell-top = reg-list.absolute-position.y + root.selected * Theme.row-height + root.list-viewport-y + 6px;
+                                  root.picker-cell-bottom = root.picker-cell-top + Theme.row-height - 12px;
+                                  self.refocus = true;
+                                  root.picker-opened();
+                                  root.picker-open = true;
+                              }
+
+                              key-pressed(event) => {
+                                  if (event.text == Key.UpArrow || event.text == Key.DownArrow) && root.rows.length > 0 && !event.modifiers.control {
+                                      let up = event.text == Key.UpArrow;
+                                      // From the end of the range while several rows are picked.
+                                      let from = root.mark-count >= 2 && self.cursor >= 0 && self.cursor < root.rows.length ? self.cursor : root.selected;
+                                      if from < 0 || from >= root.rows.length {
+                                          self.move-to(up ? root.rows.length - 1 : 0, false);
+                                      } else {
+                                          self.move-to(max(0, min(root.rows.length - 1, from + (up ? -1 : 1))), event.modifiers.shift);
+                                      }
+                                      return accept;
+                                  }
+                                  if event.text == Key.Return && root.selected >= 0 {
+                                      self.open-category();
+                                      return accept;
+                                  }
+                                  if event.text == Key.Delete {
+                                      if root.mark-count >= 2 {
+                                          root.marked-delete-start();
+                                          return accept;
+                                      }
+                                      if root.selected >= 0 && root.selected < root.rows.length {
+                                          root.delete-start(root.selected);
+                                          return accept;
+                                      }
+                                  }
+                                  if event.modifiers.control && (event.text == "v" || event.text == "V") && root.selected >= 0 {
+                                      root.att-opened(root.selected);
+                                      root.att-open = true;
+                                      root.att-paste();
+                                      return accept;
+                                  }
+                                  if event.modifiers.control && (event.text == "a" || event.text == "A") {
+                                      root.mark-all();
+                                      return accept;
+                                  }
+                                  if event.text == Key.Escape && root.mark-count > 0 {
+                                      root.marks-clear();
+                                      return accept;
+                                  }
+                                  reject
+                              }
+                              reg-list := ListView {
+                                width: 100%;
+                                height: 100%;
+                                content-y <=> root.list-viewport-y;
+                                for row[i] in root.rows: Rectangle {
+                                    // Hovering the origin icon explains it. The icon has no TouchArea of
+                                    // its own, so a click on it still selects the row.
+                                    property <length> icon-x: origin-icon.absolute-position.x - self.absolute-position.x;
+                                    property <length> icon-y: origin-icon.absolute-position.y - self.absolute-position.y;
+                                    property <bool> origin-hover: row.origin != 0 && touch.has-hover
+                                        && touch.mouse-x >= self.icon-x - 4px && touch.mouse-x <= self.icon-x + 17px
+                                        && touch.mouse-y >= self.icon-y - 4px && touch.mouse-y <= self.icon-y + 17px;
+                                    // The modifiers held when the button went down, for the click.
+                                    property <bool> with-ctrl;
+                                    property <bool> with-shift;
+                                    height: Theme.row-height;
+                                    background: (root.mark-count > 0 ? row.marked : i == root.selected) ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+
+                                    touch := TouchArea {
+                                        clicked => {
+                                            reg-keys.cursor = i;
+                                            root.row-clicked(i, with-ctrl, with-shift);
+                                            reg-keys.focus();
                                         }
-                                        if row.memo != "": Text {
-                                            text: row.memo;
-                                            font-size: Theme.font-xs;
-                                            color: Theme.text-faint;
-                                            overflow: elide;
+                                        double-clicked => {
+                                            root.selected = i;
+                                            root.edit-start(i);
+                                        }
+                                        pointer-event(e) => {
+                                            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                                with-ctrl = e.modifiers.control || e.modifiers.meta;
+                                                with-shift = e.modifiers.shift;
+                                            }
+                                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                                // On a picked row the menu acts on all the picked rows.
+                                                if !(row.marked && root.mark-count >= 2) {
+                                                    root.row-clicked(i, false, false);
+                                                }
+                                                root.ctx-x = self.absolute-position.x + self.mouse-x;
+                                                root.ctx-y = self.absolute-position.y + self.mouse-y;
+                                                root.ctx-open = true;
+                                            }
                                         }
                                     }
                                     HorizontalLayout {
-                                        width: root.w-account;
-                                        spacing: 8px;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
-                                                width: 8px;
-                                                height: 8px;
-                                                border-radius: 4px;
-                                                background: Theme.chips[row.account-color];
-                                            }
-                                        }
+                                        padding-left: 20px;
+                                        padding-right: 20px;
+                                        spacing: root.gap;
                                         Text {
-                                            text: row.account;
+                                            width: root.w-date;
+                                            text: row.date;
                                             font-size: Theme.font-sm;
                                             color: Theme.text-muted;
                                             vertical-alignment: center;
-                                            overflow: elide;
                                         }
-                                    }
-                                    cell := Rectangle {
-                                        width: root.w-category;
-                                        cell-touch := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                // On a picked row the category goes to all the picked rows.
-                                                root.picker-marked = row.marked && root.mark-count >= 2;
-                                                if !root.picker-marked {
-                                                    root.row-clicked(i, false, false);
-                                                    if row.split {
-                                                        root.parts-start(i);
-                                                        return;
-                                                    }
-                                                }
-                                                reg-keys.refocus = true;
-                                                root.picker-x = cell.absolute-position.x;
-                                                root.picker-cell-top = cell.absolute-position.y + (cell.height - chip.height) / 2;
-                                                root.picker-cell-bottom = root.picker-cell-top + chip.height;
-                                                root.picker-opened();
-                                                root.picker-open = true;
-                                            }
-                                        }
-                                        chip := CategoryChip {
-                                            x: 0;
-                                            y: (parent.height - self.height) / 2;
-                                            max-width: parent.width;
-                                            parent: row.category-parent;
-                                            name: row.category-name;
-                                            archived: row.category-archived;
-                                            clearable: row.category-name != "";
-                                            active: cell-touch.has-hover || self.clear-hover || (i == root.selected && root.picker-open);
-                                            cleared => {
-                                                root.selected = i;
-                                                root.category-picked(i, "");
-                                            }
-                                        }
-                                        if row.transfer-to != "": Rectangle {
-                                            x: chip.width + 4px;
-                                            y: (parent.height - self.height) / 2;
-                                            width: min(jump-text.preferred-width + 14px, parent.width - chip.width - 4px);
-                                            height: 24px;
-                                            border-radius: 12px;
-                                            background: jump-touch.has-hover ? Theme.accent-soft : transparent;
-                                            jump-touch := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.transfer-jump(i); }
-                                            }
-                                            jump-text := Text {
-                                                x: 7px;
-                                                width: parent.width - 14px;
-                                                height: parent.height;
-                                                text: "→ " + row.transfer-to;
-                                                font-size: Theme.font-xs;
-                                                color: Theme.accent;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-                                    Text {
-                                        width: root.w-amount;
-                                        text: row.amount;
-                                        font-size: Theme.font-md;
-                                        font-weight: 600;
-                                        color: row.positive ? Theme.positive : Theme.text;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                    // Paperclip: always shown when files are attached, otherwise
-                                    // only on hover or for the selected row, so adding is one click.
-                                    Rectangle {
-                                        width: 32px;
-                                        att-touch := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.selected = i;
-                                                root.att-opened(i);
-                                                root.att-open = true;
-                                            }
-                                        }
-                                        if row.attachments > 0 || att-touch.has-hover || i == root.selected: HorizontalLayout {
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
                                             alignment: center;
                                             spacing: 2px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: row.payee;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 550;
+                                                    color: Theme.text;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    origin-icon := Icon {
+                                                        data: row.origin == 1 ? Icons.hand : Icons.pencil;
+                                                        visible: row.origin != 0;
+                                                        color: origin-hover ? Theme.text : Theme.text-faint;
+                                                        width: row.origin != 0 ? 13px : 0px;
+                                                        height: 13px;
+                                                    }
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+                                            if row.memo != "": Text {
+                                                text: row.memo;
+                                                font-size: Theme.font-xs;
+                                                color: Theme.text-faint;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            width: root.w-account;
+                                            spacing: 8px;
                                             VerticalLayout {
                                                 alignment: center;
-                                                Icon {
-                                                    data: Icons.paperclip;
-                                                    width: 15px;
-                                                    height: 15px;
-                                                    color: row.attachments > 0 ? Theme.accent : (att-touch.has-hover ? Theme.text-muted : Theme.text-faint);
+                                                Rectangle {
+                                                    width: 8px;
+                                                    height: 8px;
+                                                    border-radius: 4px;
+                                                    background: Theme.chips[row.account-color];
                                                 }
                                             }
-                                            if row.attachments > 1: Text {
-                                                text: row.attachments;
-                                                font-size: Theme.font-xs;
-                                                font-weight: 650;
-                                                color: Theme.accent;
+                                            Text {
+                                                text: row.account;
+                                                font-size: Theme.font-sm;
+                                                color: Theme.text-muted;
                                                 vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-                                }
-                                if origin-hover: Rectangle {
-                                    x: icon-x + 20px;
-                                    y: icon-y + 6px - self.height / 2;
-                                    width: tip.preferred-width + 16px;
-                                    height: 22px;
-                                    border-radius: Theme.radius-sm;
-                                    background: Theme.surface-alt;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
-                                    tip := Text {
-                                        text: row.origin == 1 ? "Typed in Ledgerly · not seen at the bank yet" : "Edited after import";
-                                        font-size: Theme.font-xs;
-                                        color: Theme.text;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                Rectangle {
-                                    y: parent.height - 1px;
-                                    height: 1px;
-                                    background: Theme.border;
-                                    opacity: 0.6;
-                                }
-                            }
-                          }
-                        }
-                        if root.mark-count >= 2 && !root.att-open: Rectangle {
-                            height: 48px;
-                            background: Theme.accent-soft;
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 14px;
-                                spacing: 8px;
-                                alignment: stretch;
-                                Text {
-                                    text: root.mark-count + " selected";
-                                    font-size: Theme.font-md;
-                                    font-weight: 600;
-                                    color: Theme.text;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: "·  Total " + root.mark-total;
-                                    font-size: Theme.font-md;
-                                    color: root.mark-positive ? Theme.positive : Theme.text;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: "Ctrl+click adds or removes a row · Shift+click picks a range · Esc clears";
-                                    font-size: Theme.font-sm;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: right;
-                                    overflow: elide;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    mark-cat := GhostButton {
-                                        text: "Set category…";
-                                        clicked => {
-                                            root.picker-marked = true;
-                                            root.picker-x = mark-cat.absolute-position.x;
-                                            root.picker-cell-top = mark-cat.absolute-position.y;
-                                            root.picker-cell-bottom = mark-cat.absolute-position.y + mark-cat.height;
-                                            root.picker-opened();
-                                            root.picker-open = true;
-                                        }
-                                    }
-                                }
-                                if root.splitwise-ready: VerticalLayout {
-                                    alignment: center;
-                                    GhostButton { text: "Split with Splitwise…"; clicked => { root.marked-split-start(); } }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    GhostButton { text: "Delete…"; clicked => { root.marked-delete-start(); } }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    IconButton { icon: Icons.close; clicked => { root.marks-clear(); } }
-                                }
-                            }
-                        }
-                        if root.selected >= 0 && root.mark-count < 2 && !root.att-open: Rectangle {
-                            height: 34px;
-                            background: Theme.info-soft;
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                spacing: 8px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.accent; }
-                                }
-                                Text {
-                                    text: "↑ ↓ move · Enter sets the category · Ctrl+V attaches copied files or a screenshot · the paperclip shows attachments";
-                                    font-size: Theme.font-sm;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- Accounts ----
-            VerticalLayout {
-                visible: root.page == 2;
-                padding: Theme.page-padding;
-                spacing: 20px;
-
-                HorizontalLayout {
-                    spacing: 14px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Accounts"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-                        Text { text: root.acc-summary; font-size: Theme.font-md; color: Theme.text-muted; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        PrimaryButton {
-                            text: "New account";
-                            icon: Icons.plus;
-                            clicked => {
-                                root.acc-dialog-id = -1;
-                                root.acc-edit-name = "";
-                                root.acc-dialog-message = "";
-                                root.acc-dialog-open = true;
-                            }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 14px;
-                    StatCard { label: "ASSETS"; value: root.acc-assets; value-color: Theme.positive; note: "open accounts in credit"; }
-                    StatCard { label: "DEBTS"; value: root.acc-debts; note: "open accounts in debit"; }
-                    StatCard {
-                        label: "NET";
-                        value: root.acc-net;
-                        value-color: root.acc-net-positive ? Theme.positive : Theme.negative;
-                        note: "assets minus debts";
-                    }
-                }
-
-
-                Card {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        HorizontalLayout {
-                            padding: 14px;
-                            padding-left: 20px;
-                            spacing: 16px;
-                            Text {
-                                horizontal-stretch: 1;
-                                text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals.";
-                                font-size: Theme.font-sm;
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                            }
-                            Switch {
-                                text: "Show archived";
-                                checked <=> root.acc-show-archived;
-                                toggled => { root.acc-refresh(); }
-                            }
-                        }
-                        Divider { }
-                        Rectangle {
-                            height: 38px;
-                            background: Theme.surface-alt;
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                spacing: root.gap;
-                                HeaderCell { horizontal-stretch: 1; text: "ACCOUNT"; column: 1; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
-                                HeaderCell { width: 130px; text: "LAST ACTIVITY"; column: 0; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
-                                HeaderCell { width: 160px; text: "BALANCE"; align: right; column: 2; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
-                                Rectangle { width: 100px; }
-                            }
-                        }
-                        Divider { }
-                        ListView {
-                            for a in root.acc-rows: Rectangle {
-                                height: a.is-group ? 36px : 58px;
-                                background: a.is-group ? Theme.surface-alt : (atouch.has-hover ? Theme.hover : transparent);
-
-                                atouch := TouchArea {
-                                    enabled: !a.is-group;
-                                    mouse-cursor: pointer;
-                                    clicked => { root.acc-edit(a.id); }
-                                }
-                                if a.is-group: HorizontalLayout {
-                                    padding-left: 20px;
-                                    Text {
-                                        text: a.name;
-                                        font-size: Theme.font-xs;
-                                        font-weight: 650;
-                                        letter-spacing: 0.6px;
-                                        color: Theme.text-faint;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                if !a.is-group: HorizontalLayout {
-                                    padding-left: 20px;
-                                    padding-right: 20px;
-                                    spacing: root.gap;
-                                    opacity: a.archived ? 0.7 : 1.0;
-                                    HorizontalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 12px;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
-                                                width: 10px;
-                                                height: 10px;
-                                                border-radius: 5px;
-                                                background: Theme.chips[a.color];
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            spacing: 3px;
-                                            Text {
-                                                text: a.name;
-                                                font-size: Theme.font-md;
-                                                font-weight: 600;
-                                                color: Theme.text;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: a.detail;
-                                                font-size: Theme.font-xs;
-                                                color: a.stranded ? Theme.warning : Theme.text-faint;
                                                 overflow: elide;
                                             }
                                         }
-                                    }
-                                    Text {
-                                        width: 130px;
-                                        text: a.last-activity;
-                                        font-size: Theme.font-sm;
-                                        color: Theme.text-muted;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        width: 160px;
-                                        text: a.balance;
-                                        font-size: Theme.font-lg;
-                                        font-weight: 650;
-                                        color: a.positive ? Theme.positive : Theme.text;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                    VerticalLayout {
-                                        width: 100px;
-                                        alignment: center;
-                                        GhostButton {
-                                            text: a.archived ? "Unarchive" : "Archive";
-                                            enabled: a.archived || a.can-archive;
-                                            clicked => { root.acc-set-archived(a.id, !a.archived); }
-                                        }
-                                    }
-                                }
-                                Rectangle {
-                                    y: parent.height - 1px;
-                                    height: 1px;
-                                    background: Theme.border;
-                                    opacity: 0.6;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---- Attachments ----
-            AttachmentsPage {
-                visible: root.page == 3;
-                rows: root.all-att-rows;
-                summary: root.all-att-summary;
-                sort-ascending: root.all-att-sort-ascending;
-                preview: root.preview;
-                filter-changed(text) => { root.all-att-filter(text); }
-                toggle-sort => { root.all-att-sort(); }
-                select(id) => { root.preview-select(id); }
-                open-file(id) => { root.preview-open(id); }
-                go-to-transaction(id) => { root.all-att-goto(id); }
-            }
-
-            // ---- Budget ----
-            BudgetPage {
-                visible: root.page == 4;
-                width: 100%;
-                height: 100%;
-            }
-
-            // ---- Bills ----
-            BillsPage {
-                visible: root.page == 5;
-                width: 100%;
-                height: 100%;
-            }
-
-            // ---- Reports ----
-            ReportsPage {
-                visible: root.page == 8;
-                width: 100%;
-                height: 100%;
-            }
-
-            // ---- Settings ----
-            SettingsPage {
-                visible: root.page == 7;
-                width: 100%;
-                height: 100%;
-            }
-
-            // ---- Cashflow ----
-            CashflowPage {
-                visible: root.page == 6;
-                width: 100%;
-                height: 100%;
-            }
-
-            // ---- Categories ----
-            VerticalLayout {
-                visible: root.page == 1;
-                padding: Theme.page-padding;
-                spacing: 20px;
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Categories"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-                        Text { text: root.cat-summary; font-size: Theme.font-md; color: Theme.text-muted; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        PrimaryButton {
-                            text: "New category";
-                            icon: Icons.plus;
-                            clicked => { root.cat-select(-1); root.cat-dialog-open = true; }
-                        }
-                    }
-                }
-
-                Card {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        HorizontalLayout {
-                            padding: 14px;
-                            spacing: 16px;
-                            InputField {
-                                horizontal-stretch: 1;
-                                icon: Icons.search;
-                                placeholder: "Filter categories";
-                                edited(text) => { root.cat-filter-changed(text); }
-                            }
-                            Switch {
-                                text: "Show archived";
-                                checked <=> root.cat-show-archived;
-                                toggled => { root.cat-refresh(); }
-                            }
-                        }
-                        Divider { }
-                        Rectangle {
-                            height: 38px;
-                            background: Theme.surface-alt;
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 20px;
-                                spacing: root.gap;
-                                HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
-                                HeaderCell { width: 120px; text: "TRANSACTIONS"; align: right; }
-                                Rectangle { width: 100px; }
-                            }
-                        }
-                        Divider { }
-                        ListView {
-                            for c[i] in root.cat-rows: Rectangle {
-                                height: c.is-group ? 40px : 44px;
-                                background: c.is-group ? Theme.surface-alt
-                                    : (i == root.cat-selected ? Theme.accent-soft : (ctouch.has-hover ? Theme.hover : transparent));
-                                opacity: c.archived && i != root.cat-selected ? 0.6 : 1.0;
-
-                                ctouch := TouchArea {
-                                    enabled: !c.is-group;
-                                    clicked => { root.cat-select(i); root.cat-dialog-open = true; }
-                                }
-                                if c.is-group: HorizontalLayout {
-                                    padding-left: 20px;
-                                    padding-right: 20px;
-                                    spacing: root.gap;
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: c.name;
-                                        font-size: Theme.font-md;
-                                        font-weight: 700;
-                                        color: Theme.text;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        width: 120px;
-                                        text: c.count;
-                                        font-size: Theme.font-sm;
-                                        font-weight: 600;
-                                        color: Theme.text-muted;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                    Rectangle { width: 100px; }
-                                }
-                                if !c.is-group: HorizontalLayout {
-                                    padding-left: 40px;
-                                    padding-right: 20px;
-                                    spacing: root.gap;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: start;
-                                            Text {
-                                                text: c.name;
-                                                font-size: Theme.font-md;
-                                                font-weight: 500;
-                                                color: Theme.text;
-                                                overflow: elide;
+                                        cell := Rectangle {
+                                            width: root.w-category;
+                                            cell-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    // On a picked row the category goes to all the picked rows.
+                                                    root.picker-marked = row.marked && root.mark-count >= 2;
+                                                    if !root.picker-marked {
+                                                        root.row-clicked(i, false, false);
+                                                        if row.split {
+                                                            root.parts-start(i);
+                                                            return;
+                                                        }
+                                                    }
+                                                    reg-keys.refocus = true;
+                                                    root.picker-x = cell.absolute-position.x;
+                                                    root.picker-cell-top = cell.absolute-position.y + (cell.height - chip.height) / 2;
+                                                    root.picker-cell-bottom = root.picker-cell-top + chip.height;
+                                                    root.picker-opened();
+                                                    root.picker-open = true;
+                                                }
                                             }
-                                            if c.archived: Rectangle {
-                                                width: archived-label.preferred-width + 14px;
-                                                height: 18px;
-                                                border-radius: 9px;
-                                                background: Theme.surface-alt;
-                                                archived-label := Text {
-                                                    text: "Archived";
+                                            chip := CategoryChip {
+                                                x: 0;
+                                                y: (parent.height - self.height) / 2;
+                                                max-width: parent.width;
+                                                parent: row.category-parent;
+                                                name: row.category-name;
+                                                archived: row.category-archived;
+                                                clearable: row.category-name != "";
+                                                active: cell-touch.has-hover || self.clear-hover || (i == root.selected && root.picker-open);
+                                                cleared => {
+                                                    root.selected = i;
+                                                    root.category-picked(i, "");
+                                                }
+                                            }
+                                            if row.transfer-to != "": Rectangle {
+                                                x: chip.width + 4px;
+                                                y: (parent.height - self.height) / 2;
+                                                width: min(jump-text.preferred-width + 14px, parent.width - chip.width - 4px);
+                                                height: 24px;
+                                                border-radius: 12px;
+                                                background: jump-touch.has-hover ? Theme.accent-soft : transparent;
+                                                jump-touch := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.transfer-jump(i); }
+                                                }
+                                                jump-text := Text {
+                                                    x: 7px;
+                                                    width: parent.width - 14px;
+                                                    height: parent.height;
+                                                    text: "→ " + row.transfer-to;
                                                     font-size: Theme.font-xs;
-                                                    font-weight: 600;
-                                                    color: Theme.text-muted;
-                                                    horizontal-alignment: center;
+                                                    color: Theme.accent;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            width: root.w-amount;
+                                            text: row.amount;
+                                            font-size: Theme.font-md;
+                                            font-weight: 600;
+                                            color: row.positive ? Theme.positive : Theme.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                        // Paperclip: always shown when files are attached, otherwise
+                                        // only on hover or for the selected row, so adding is one click.
+                                        Rectangle {
+                                            width: 32px;
+                                            att-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.selected = i;
+                                                    root.att-opened(i);
+                                                    root.att-open = true;
+                                                }
+                                            }
+                                            if row.attachments > 0 || att-touch.has-hover || i == root.selected: HorizontalLayout {
+                                                alignment: center;
+                                                spacing: 2px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Icon {
+                                                        data: Icons.paperclip;
+                                                        width: 15px;
+                                                        height: 15px;
+                                                        color: row.attachments > 0 ? Theme.accent : (att-touch.has-hover ? Theme.text-muted : Theme.text-faint);
+                                                    }
+                                                }
+                                                if row.attachments > 1: Text {
+                                                    text: row.attachments;
+                                                    font-size: Theme.font-xs;
+                                                    font-weight: 650;
+                                                    color: Theme.accent;
                                                     vertical-alignment: center;
                                                 }
                                             }
                                         }
                                     }
-                                    Text {
-                                        width: 120px;
-                                        text: c.count;
-                                        font-size: Theme.font-md;
-                                        color: Theme.text-muted;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
+                                    if origin-hover: Rectangle {
+                                        x: icon-x + 20px;
+                                        y: icon-y + 6px - self.height / 2;
+                                        width: tip.preferred-width + 16px;
+                                        height: 22px;
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.surface-alt;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        tip := Text {
+                                            text: row.origin == 1 ? "Typed in Ledgerly · not seen at the bank yet" : "Edited after import";
+                                            font-size: Theme.font-xs;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                        }
                                     }
-                                    VerticalLayout {
-                                        width: 100px;
-                                        alignment: center;
-                                        if !c.protected: GhostButton {
-                                            text: c.archived ? "Unarchive" : "Archive";
-                                            clicked => { root.cat-set-archived(c.id, !c.archived); }
-                                        }
-                                        if c.protected: Text {
-                                            text: "Built in";
-                                            font-size: Theme.font-sm;
-                                            color: Theme.text-faint;
-                                            horizontal-alignment: center;
-                                        }
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        height: 1px;
+                                        background: Theme.border;
+                                        opacity: 0.6;
                                     }
                                 }
-                                Rectangle {
-                                    y: parent.height - 1px;
-                                    height: 1px;
-                                    background: Theme.border;
-                                    opacity: 0.6;
+                              }
+                            }
+                            if root.mark-count >= 2 && !root.att-open: Rectangle {
+                                height: 48px;
+                                background: Theme.accent-soft;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 14px;
+                                    spacing: 8px;
+                                    alignment: stretch;
+                                    Text {
+                                        text: root.mark-count + " selected";
+                                        font-size: Theme.font-md;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "·  Total " + root.mark-total;
+                                        font-size: Theme.font-md;
+                                        color: root.mark-positive ? Theme.positive : Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: "Ctrl+click adds or removes a row · Shift+click picks a range · Esc clears";
+                                        font-size: Theme.font-sm;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: right;
+                                        overflow: elide;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        mark-cat := GhostButton {
+                                            text: "Set category…";
+                                            clicked => {
+                                                root.picker-marked = true;
+                                                root.picker-x = mark-cat.absolute-position.x;
+                                                root.picker-cell-top = mark-cat.absolute-position.y;
+                                                root.picker-cell-bottom = mark-cat.absolute-position.y + mark-cat.height;
+                                                root.picker-opened();
+                                                root.picker-open = true;
+                                            }
+                                        }
+                                    }
+                                    if root.splitwise-ready: VerticalLayout {
+                                        alignment: center;
+                                        GhostButton { text: "Split with Splitwise…"; clicked => { root.marked-split-start(); } }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GhostButton { text: "Delete…"; clicked => { root.marked-delete-start(); } }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton { icon: Icons.close; clicked => { root.marks-clear(); } }
+                                    }
+                                }
+                            }
+                            if root.selected >= 0 && root.mark-count < 2 && !root.att-open: Rectangle {
+                                height: 34px;
+                                background: Theme.info-soft;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.accent; }
+                                    }
+                                    Text {
+                                        text: "↑ ↓ move · Enter sets the category · Ctrl+V attaches copied files or a screenshot · the paperclip shows attachments";
+                                        font-size: Theme.font-sm;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                // ---- Accounts ----
+                VerticalLayout {
+                    visible: root.page == 2;
+                    padding: Theme.page-padding;
+                    spacing: 20px;
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Accounts"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                            Text { text: root.acc-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PrimaryButton {
+                                text: "New account";
+                                icon: Icons.plus;
+                                clicked => {
+                                    root.acc-dialog-id = -1;
+                                    root.acc-edit-name = "";
+                                    root.acc-dialog-message = "";
+                                    root.acc-dialog-open = true;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        StatCard { label: "ASSETS"; value: root.acc-assets; value-color: Theme.positive; note: "open accounts in credit"; }
+                        StatCard { label: "DEBTS"; value: root.acc-debts; note: "open accounts in debit"; }
+                        StatCard {
+                            label: "NET";
+                            value: root.acc-net;
+                            value-color: root.acc-net-positive ? Theme.positive : Theme.negative;
+                            note: "assets minus debts";
+                        }
+                    }
+
+
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            HorizontalLayout {
+                                padding: 14px;
+                                padding-left: 20px;
+                                spacing: 16px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals.";
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                Switch {
+                                    text: "Show archived";
+                                    checked <=> root.acc-show-archived;
+                                    toggled => { root.acc-refresh(); }
+                                }
+                            }
+                            Divider { }
+                            Rectangle {
+                                height: 38px;
+                                background: Theme.surface-alt;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    HeaderCell { horizontal-stretch: 1; text: "ACCOUNT"; column: 1; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                    HeaderCell { width: 130px; text: "LAST ACTIVITY"; column: 0; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                    HeaderCell { width: 160px; text: "BALANCE"; align: right; column: 2; sort-column: root.acc-sort-column; sort-ascending: root.acc-sort-ascending; clicked(c) => { root.acc-sort-by(c); } }
+                                    Rectangle { width: 100px; }
+                                }
+                            }
+                            Divider { }
+                            ListView {
+                                for a in root.acc-rows: Rectangle {
+                                    height: a.is-group ? 36px : 58px;
+                                    background: a.is-group ? Theme.surface-alt : (atouch.has-hover ? Theme.hover : transparent);
+
+                                    atouch := TouchArea {
+                                        enabled: !a.is-group;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.acc-edit(a.id); }
+                                    }
+                                    if a.is-group: HorizontalLayout {
+                                        padding-left: 20px;
+                                        Text {
+                                            text: a.name;
+                                            font-size: Theme.font-xs;
+                                            font-weight: 650;
+                                            letter-spacing: 0.6px;
+                                            color: Theme.text-faint;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    if !a.is-group: HorizontalLayout {
+                                        padding-left: 20px;
+                                        padding-right: 20px;
+                                        spacing: root.gap;
+                                        opacity: a.archived ? 0.7 : 1.0;
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 12px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 10px;
+                                                    height: 10px;
+                                                    border-radius: 5px;
+                                                    background: Theme.chips[a.color];
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 3px;
+                                                Text {
+                                                    text: a.name;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 600;
+                                                    color: Theme.text;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: a.detail;
+                                                    font-size: Theme.font-xs;
+                                                    color: a.stranded ? Theme.warning : Theme.text-faint;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            width: 130px;
+                                            text: a.last-activity;
+                                            font-size: Theme.font-sm;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            width: 160px;
+                                            text: a.balance;
+                                            font-size: Theme.font-lg;
+                                            font-weight: 650;
+                                            color: a.positive ? Theme.positive : Theme.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            width: 100px;
+                                            alignment: center;
+                                            GhostButton {
+                                                text: a.archived ? "Unarchive" : "Archive";
+                                                enabled: a.archived || a.can-archive;
+                                                clicked => { root.acc-set-archived(a.id, !a.archived); }
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        height: 1px;
+                                        background: Theme.border;
+                                        opacity: 0.6;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Attachments ----
+                AttachmentsPage {
+                    visible: root.page == 3;
+                    rows: root.all-att-rows;
+                    summary: root.all-att-summary;
+                    sort-ascending: root.all-att-sort-ascending;
+                    preview: root.preview;
+                    filter-changed(text) => { root.all-att-filter(text); }
+                    toggle-sort => { root.all-att-sort(); }
+                    select(id) => { root.preview-select(id); }
+                    open-file(id) => { root.preview-open(id); }
+                    go-to-transaction(id) => { root.all-att-goto(id); }
+                }
+
+                // ---- Budget ----
+                BudgetPage {
+                    visible: root.page == 4;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                // ---- Bills ----
+                BillsPage {
+                    visible: root.page == 5;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                // ---- Reports ----
+                ReportsPage {
+                    visible: root.page == 8;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                // ---- Settings ----
+                SettingsPage {
+                    visible: root.page == 7;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                // ---- Cashflow ----
+                CashflowPage {
+                    visible: root.page == 6;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                // ---- Categories ----
+                VerticalLayout {
+                    visible: root.page == 1;
+                    padding: Theme.page-padding;
+                    spacing: 20px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Categories"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                            Text { text: root.cat-summary; font-size: Theme.font-md; color: Theme.text-muted; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            PrimaryButton {
+                                text: "New category";
+                                icon: Icons.plus;
+                                clicked => { root.cat-select(-1); root.cat-dialog-open = true; }
+                            }
+                        }
+                    }
+
+                    Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 16px;
+                                InputField {
+                                    horizontal-stretch: 1;
+                                    icon: Icons.search;
+                                    placeholder: "Filter categories";
+                                    edited(text) => { root.cat-filter-changed(text); }
+                                }
+                                Switch {
+                                    text: "Show archived";
+                                    checked <=> root.cat-show-archived;
+                                    toggled => { root.cat-refresh(); }
+                                }
+                            }
+                            Divider { }
+                            Rectangle {
+                                height: 38px;
+                                background: Theme.surface-alt;
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: root.gap;
+                                    HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
+                                    HeaderCell { width: 120px; text: "TRANSACTIONS"; align: right; }
+                                    Rectangle { width: 100px; }
+                                }
+                            }
+                            Divider { }
+                            ListView {
+                                for c[i] in root.cat-rows: Rectangle {
+                                    height: c.is-group ? 40px : 44px;
+                                    background: c.is-group ? Theme.surface-alt
+                                        : (i == root.cat-selected ? Theme.accent-soft : (ctouch.has-hover ? Theme.hover : transparent));
+                                    opacity: c.archived && i != root.cat-selected ? 0.6 : 1.0;
+
+                                    ctouch := TouchArea {
+                                        enabled: !c.is-group;
+                                        clicked => { root.cat-select(i); root.cat-dialog-open = true; }
+                                    }
+                                    if c.is-group: HorizontalLayout {
+                                        padding-left: 20px;
+                                        padding-right: 20px;
+                                        spacing: root.gap;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: c.name;
+                                            font-size: Theme.font-md;
+                                            font-weight: 700;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            width: 120px;
+                                            text: c.count;
+                                            font-size: Theme.font-sm;
+                                            font-weight: 600;
+                                            color: Theme.text-muted;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle { width: 100px; }
+                                    }
+                                    if !c.is-group: HorizontalLayout {
+                                        padding-left: 40px;
+                                        padding-right: 20px;
+                                        spacing: root.gap;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                Text {
+                                                    text: c.name;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 500;
+                                                    color: Theme.text;
+                                                    overflow: elide;
+                                                }
+                                                if c.archived: Rectangle {
+                                                    width: archived-label.preferred-width + 14px;
+                                                    height: 18px;
+                                                    border-radius: 9px;
+                                                    background: Theme.surface-alt;
+                                                    archived-label := Text {
+                                                        text: "Archived";
+                                                        font-size: Theme.font-xs;
+                                                        font-weight: 600;
+                                                        color: Theme.text-muted;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            width: 120px;
+                                            text: c.count;
+                                            font-size: Theme.font-md;
+                                            color: Theme.text-muted;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                        VerticalLayout {
+                                            width: 100px;
+                                            alignment: center;
+                                            if !c.protected: GhostButton {
+                                                text: c.archived ? "Unarchive" : "Archive";
+                                                clicked => { root.cat-set-archived(c.id, !c.archived); }
+                                            }
+                                            if c.protected: Text {
+                                                text: "Built in";
+                                                font-size: Theme.font-sm;
+                                                color: Theme.text-faint;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        height: 1px;
+                                        background: Theme.border;
+                                        opacity: 0.6;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                }
             }
         }
     }
