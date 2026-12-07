@@ -105,6 +105,8 @@ pub fn run(dir: &Path) -> Result<()> {
     let att_dir = work.join("attachments");
     let _ = std::fs::remove_dir_all(&att_dir);
     let (app, state) = build(&copy, &att_dir)?;
+    // Rendered PDF pages go to the work folder too: a fresh run, like CI's, starts with none.
+    state.borrow_mut().previews_dir = work.join("previews");
     app.set_theme_override(2);
     ensure!(app.get_page() == 4 && app.global::<BudgetUi>().get_rows().row_count() > 0, "the app must open on a filled Budget page");
     // The checks below start on the Register.
@@ -762,7 +764,14 @@ pub fn run(dir: &Path) -> Result<()> {
     // it used to be retried on every refresh, each refresh asking again: the page never settled
     // and clicks on it were lost.
     let previews = work.join("previews");
-    state.borrow_mut().previews_dir = previews.clone();
+    // The page's first showing started drawing the statement's thumbnail; a window's event loop
+    // would say when it is done, a headless run has none: wait for the file and say it here.
+    let start = Instant::now();
+    while state.borrow().thumbs_running && !std::fs::read_dir(&previews).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with("-160.png")) {
+        ensure!(start.elapsed() < Duration::from_secs(10), "the statement's thumbnail was not drawn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.invoke_all_att_thumbs_ready();
     let locked = inbox.join("fatura locked.pdf");
     std::fs::write(&locked, format!("%PDF-1.6\nencrypted {}\n", std::process::id()))?;
     app.invoke_att_files_picked(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(locked.to_string_lossy().as_ref())])));
