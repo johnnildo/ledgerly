@@ -1130,39 +1130,75 @@ pub fn run(dir: &Path) -> Result<()> {
     ui.set_detail_open(false);
     ui.invoke_go_today();
 
-    // A category budgeted for the year: one amount, typed in the year block; months show only
-    // what was spent. A monthly one's year amount is spread over its months.
+    // A category budgeted for the year: one amount, typed in the year block; its months hold
+    // what is expected in them. A monthly category's budget stays put while its months change.
     let row = |name: &str| ui.get_rows().iter().find(|r| !r.is_group && r.name.starts_with(name));
     let gifts = row("Gifts").context("no Gifts row")?;
-    ensure!(gifts.yearly && gifts.year.yearly && gifts.plan.is_empty() && gifts.months.iter().all(|c| c.yearly), "the demo's Gifts should be yearly");
+    ensure!(gifts.yearly && gifts.year.yearly && gifts.plan == "$450.00" && gifts.months.iter().all(|c| c.yearly), "the demo's Gifts should be yearly, expected in December: {:?}", gifts.plan);
     ui.invoke_year_plan_edited(gifts.id, "1200".into());
     let g = row("Gifts").context("Gifts gone")?;
-    ensure!(g.year.budget == "$1,200", "typed 1200 for the year, budget shows {:?}: {}", g.year.budget, ui.get_message());
-    println!("27 yearly Gifts: budget {} spent {} forecast {} ({}) | render {}", g.year.budget, g.year.spent, g.year.forecast, g.year.diff, ms(shot("27-budget-yearly.png")?));
+    ensure!(g.year.budget == "$1,200" && g.year.forecast == "$1,200", "typed 1200 for the year: {:?} / {:?} ({})", g.year.budget, g.year.forecast, ui.get_message());
+    println!("27 yearly Gifts: budget {} spent {} forecast {} ({}) | {} | render {}", g.year.budget, g.year.spent, g.year.forecast, g.year.diff, g.sub, ms(shot("27-budget-yearly.png")?));
+    // Expected in November, nothing spent: flagged, and still counted as to come.
+    ui.invoke_step(-1);
+    ui.invoke_plan_edited_at(ui.get_picked_head(), gifts.id, "100".into());
+    let nov = row("Gifts").context("Gifts gone")?;
+    ensure!(nov.left_state == 4 && nov.year.forecast == "$1,200", "November's 100 should be flagged: state {}, forecast {}", nov.left_state, nov.year.forecast);
+    ui.invoke_go_today();
     ui.invoke_open_detail(gifts.id);
-    ensure!(ui.get_detail_yearly() && ui.get_detail_plan() == "$1,200.00", "the panel should show the year's amount: {:?}", ui.get_detail_plan());
-    println!("   panel: {} | suggestions {:?} | render {}", ui.get_detail_summary(),
+    let expected: Vec<String> = ui.get_detail_expected().iter().map(|e| format!("{} {}{}", e.month, e.amount, if e.flagged { " !" } else { "" })).collect();
+    ensure!(ui.get_detail_yearly() && ui.get_detail_plan() == "$1,200.00" && expected.iter().any(|e| e.starts_with("Nov") && e.ends_with('!')), "panel: {:?} {expected:?}", ui.get_detail_plan());
+    println!("   panel: {} | expected {expected:?} | suggestions {:?} | render {}", ui.get_detail_summary(),
         ui.get_detail_suggestions().iter().map(|s| format!("{} {}", s.label, s.value)).collect::<Vec<_>>(), ms(shot("27b-budget-yearly-panel.png")?));
+    ui.invoke_set_view(1);
+    let grid = ui.get_year_rows().iter().find(|r| r.name == "Gifts").context("no Gifts in the year grid")?;
+    ensure!(grid.cells.row_data(1).is_some_and(|c| c.state == 4), "the year grid should flag November");
+    // Tall, so the Gifts rows are on screen.
+    window.set_size(PhysicalSize::new(W, 1900));
+    render(&window, None)?;
+    println!("   year grid flags November | render {}", ms(shot("27c-budget-year-flag.png")?));
+    ui.invoke_set_view(2);
+    ui.invoke_step(-1);
+    render(&window, None)?;
+    // A tooltip as hovering shows it, next to the CATEGORY (i).
+    let tip = app.global::<crate::TipUi>();
+    tip.set_text("The year's budget is typed once in the year block and stays put; the months are what you expect, and the forecast follows them.".into());
+    tip.set_x(370.0);
+    tip.set_y(160.0);
+    shot("27f-budget-months-flag.png")?;
+    tip.set_text("".into());
+    ui.invoke_go_today();
+    window.set_size(PhysicalSize::new(W, H));
+    render(&window, None)?;
+    ui.invoke_open_detail(gifts.id);
     ui.invoke_set_yearly(false);
-    ensure!(row("Gifts").is_some_and(|r| !r.yearly && !r.plan.is_empty()), "back to monthly: its monthly plans should be back");
+    ensure!(row("Gifts").is_some_and(|r| !r.yearly && r.plan == "$450.00"), "back to monthly: this year's months are its plans: {:?} ({})",
+        row("Gifts").map(|r| (r.yearly, r.plan)), ui.get_message());
     ui.invoke_set_yearly(true);
     ensure!(row("Gifts").is_some_and(|r| r.yearly && r.year.budget == "$1,200"), "yearly again: the amount should be kept");
     ui.set_detail_open(false);
     let groceries = row("Groceries").context("no Groceries row")?;
+    let plan_before = groceries.plan.clone();
     ui.invoke_year_plan_edited(groceries.id, "9000".into());
     let g = row("Groceries").context("Groceries gone")?;
-    ensure!(g.year.budget == "$9,000" && g.plan == "$750.00", "9,000 for the year should be 750 a month: {} / {} ({})", g.year.budget, g.plan, ui.get_message());
-    println!("   Groceries 9,000 for the year: {}", ui.get_message());
+    ensure!(g.year.budget == "$9,000" && g.plan == plan_before && g.year.info.starts_with("The months add up to"), "9,000 for a planned year: budget {}, plan {} (was {plan_before}), info {:?}", g.year.budget, g.plan, g.year.info);
+    println!("   Groceries 9,000 for the year: plans kept, {}", g.year.info);
+    ui.invoke_step(13);
+    ui.invoke_year_plan_edited(groceries.id, "9000".into());
+    let g = row("Groceries").context("Groceries gone")?;
+    ensure!(g.plan == "$750.00", "an empty year is spread: {} ({})", g.plan, ui.get_message());
+    println!("   {}: {}", ui.get_title(), ui.get_message());
+    ui.invoke_go_today();
     ui.invoke_step(-1);
     ensure!(ui.get_year_head() == ui.get_title().split(' ').last().unwrap_or(""), "the year block follows the picked month");
     ui.invoke_go_today();
     // A wide window: full-size columns and more months. The first render lays it out.
     window.set_size(PhysicalSize::new(1920, 1080));
     render(&window, None)?;
-    let wide = ms(shot("27c-budget-wide.png")?);
+    let wide = ms(shot("27d-budget-wide.png")?);
     ensure!(ui.get_month_heads().row_count() >= 3, "a wide window should show at least three months");
     ui.invoke_set_view(1);
-    println!("   wide: {} months | render {wide} | year {}", ui.get_month_heads().row_count(), ms(shot("27d-budget-year-wide.png")?));
+    println!("   wide: {} months | render {wide} | year {}", ui.get_month_heads().row_count(), ms(shot("27e-budget-year-wide.png")?));
     ui.invoke_set_view(2);
     window.set_size(PhysicalSize::new(W, H));
     render(&window, None)?;

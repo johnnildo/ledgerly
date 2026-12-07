@@ -44,10 +44,13 @@ scheme), reusable widgets (`ui/widgets.slint`) and the bundled Inter font.
   idempotent, a `transfer_id` linking the two sides of a transfer, and a `split_of` on each part
   of a split pointing at the transaction it splits.
 - **Budget**: plans per category and month, notes per category or month, and a kind per
-  category (income, fixed, variable, left out). Nothing resets at month end. A category can be
-  budgeted per year instead (`categories.yearly`, amounts in `year_plans`): it has no monthly
-  plans, and its forecast for the year is its amount until spending passes it. Typing a year's
-  amount for a monthly category spreads it over the twelve months in whole dollars.
+  category (income, fixed, variable, left out). Nothing resets at month end. A category's
+  budget for a year (`year_plans`) is typed once and stays put; its monthly plans are the
+  projection, and the year's forecast is what happened so far plus the plans ahead. Typed for a
+  year whose months are empty, it is spread over them in whole dollars (Plan all of a year sets
+  it from the months it fills). A yearly category (`categories.yearly`: repairs, travel, gifts)
+  has plans only in the months it is expected in, and its forecast never drops below its budget
+  until the year is over; an expected month that passed with nothing spent is flagged.
 - **Bills**: recurring amounts on an account. A bill can be fixed, a settle-up (estimated from a
   shared account's balance, its own bills and the usual spending in shared categories), or a
   card statement (estimated from the open cycle's charges and the card's usual spending).

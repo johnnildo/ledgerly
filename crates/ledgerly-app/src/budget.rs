@@ -65,7 +65,7 @@ fn whole_signed(cents: i64) -> String {
 }
 
 /// The amount as the page shows it: income as received, spending as spent.
-fn shown(kind: Kind, cents: i64) -> i64 {
+pub fn shown(kind: Kind, cents: i64) -> i64 {
     if kind == Kind::Income { cents } else { -cents }
 }
 
@@ -215,7 +215,32 @@ impl Budget {
             diff_state: if b >= 100 { 1 } else if b <= -100 { 2 } else { 0 },
             editable,
             yearly,
+            info: "".into(),
         }
+    }
+
+    /// "The months add up to $9,150", when a monthly category's months differ from its budget.
+    fn months_info(&self, l: &Line, year: i32) -> slint::SharedString {
+        let (target, months) = (self.data.year_plan(year, l.category_id), self.data.months_plan(year, l.category_id));
+        if l.yearly || target == 0 || months == target {
+            return "".into();
+        }
+        format!("The months add up to {}.", whole(shown(l.kind, months))).into()
+    }
+
+    /// The small line under a category's name: carried, bills, the next month it is expected in.
+    fn sub(&self, l: &Line, today: Month) -> String {
+        let carry = if l.rollover && l.carry != 0 { format!("carried {}", signed(l.carry)) } else { String::new() };
+        let bills = if l.bills != 0 { format!("bills {}", amount(l.bills)) } else { String::new() };
+        let expected = if l.yearly {
+            self.data.next_expected(l.category_id, today).map_or(String::new(), |(m, v)| {
+                let when = if m.year == today.year { m.short().to_string() } else { format!("{} {}", m.short(), m.year) };
+                format!("expected {when} {}", whole(shown(l.kind, v)))
+            })
+        } else {
+            String::new()
+        };
+        [carry, bills, expected].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
     /// A line's year figures, for the year of the picked month.
@@ -269,7 +294,8 @@ impl Budget {
             plan: if l.plan == 0 { "".into() } else { amount(plan).into() },
             actual: if l.actual == 0 { "—".into() } else { signed(actual).into() },
             left: if planned_month && has_figures { signed(balance).into() } else { "".into() },
-            left_state: Self::left_state(l.kind, balance, m, today, planned_month && has_figures),
+            left_state: if self.data.expected_unspent(l.category_id, m, today) { 4 } else { Self::left_state(l.kind, balance, m, today, planned_month && has_figures) },
+            sub: self.sub(l, today).into(),
             rollover: l.rollover,
             yearly: l.yearly,
             carry: if l.rollover && l.carry != 0 { format!("carried {}", signed(l.carry)).into() } else { "".into() },
@@ -453,6 +479,7 @@ impl Budget {
                 let mut r = self.row(l, self.month, today, planned_month);
                 r.months = self.cells(l.category_id, &blocks, today);
                 r.year = Self::year_block(l.kind, years[i], l.category_id != UNCATEGORISED, l.yearly, false);
+                r.year.info = self.months_info(l, self.month.year);
                 rows.push(r);
             }
         }
@@ -562,6 +589,9 @@ impl Budget {
     fn cell(&self, id: i64, kind: Kind, m: Month, today: Month) -> YearCell {
         let (plan, actual) = (self.data.plan(m, id), self.data.actual(m, id));
         let note = self.data.notes.contains_key(&(m, id)) && id != UNCATEGORISED;
+        if self.data.expected_unspent(id, m, today) {
+            return YearCell { text: whole(shown(kind, plan)).into(), state: 4, note };
+        }
         if m > today {
             return YearCell { text: if plan == 0 { "".into() } else { whole(shown(kind, plan)).into() }, state: if plan == 0 { 0 } else { 3 }, note };
         }
@@ -649,7 +679,7 @@ impl Budget {
                     id: id as i32,
                     name: leaf(l).into(),
                     cells: std::rc::Rc::new(slint::VecModel::from(cells)).into(),
-                    year: Self::year_block(l.kind, years[i + k], id != UNCATEGORISED, l.yearly, false),
+                    year: YearBlock { info: self.months_info(l, y), ..Self::year_block(l.kind, years[i + k], id != UNCATEGORISED, l.yearly, false) },
                 });
             }
             i = j;
