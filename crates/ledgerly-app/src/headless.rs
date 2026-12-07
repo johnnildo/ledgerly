@@ -1232,6 +1232,9 @@ pub fn run(dir: &Path) -> Result<()> {
     shot("23b-budget-light.png")?;
     println!("14 light scheme screenshots written");
 
+    app.set_theme_override(2);
+    sync_check(&app, &state, &work, &window, &shot)?;
+
     drop(app);
     drop(state);
     let _ = std::fs::remove_dir_all(&work);
@@ -1290,6 +1293,84 @@ impl ledgerly_core::splitwise::Api for FakeSplitwise {
         self.made.borrow_mut().push(v.clone());
         Ok(v)
     }
+}
+
+/// Dropbox sync against `sync::Memory`, run inline: connect to an empty folder, upload an edit,
+/// hand over to another computer when it asks (read-only, edits refused), take it back.
+fn sync_check(app: &AppWindow, state: &Shared, work: &Path, window: &MinimalSoftwareWindow, shot: &dyn Fn(&str) -> Result<Duration>) -> Result<()> {
+    use crate::sync_ui::{self, Mode};
+    use ledgerly_core::sync::{self, Holder, Memory};
+    use std::sync::Arc;
+    let mem = Arc::new(Memory::default());
+    {
+        let mut st = state.borrow_mut();
+        st.sync.inline = true;
+        st.sync.device = "box".into();
+        st.sync.local_path = work.join("sync.json");
+        st.sync.handover = Duration::ZERO;
+    }
+    sync_ui::start(app, state, Some(mem.clone()));
+    ensure!(state.borrow().sync.mode == Mode::Off, "sync must start off");
+    sync_ui::connected(app, state);
+    ensure!(state.borrow().sync.mode == Mode::Holding, "connecting to an empty folder should publish and hold: {:?}", state.borrow().sync.status);
+    ensure!(mem.has(sync::DATABASE) && mem.has(sync::MANIFEST), "nothing went up");
+    let files = state.borrow().db.all_attachments()?.len();
+    ensure!(files > 0 && sync::remote_attachments(&*mem)?.len() == files, "the attachment files did not all go up");
+    let first = state.borrow().sync.local.db_rev.clone();
+
+    let cat = state.borrow().db.categories()?.into_iter().next().context("no categories")?;
+    state.borrow().db.set_archived(cat.id, cat.archived)?;
+    sync_ui::tick(app, state, true);
+    ensure!(state.borrow().sync.local.db_rev != first, "the edit was not uploaded");
+    ensure!(app.global::<crate::SyncUi>().get_side().starts_with("Dropbox · saved"), "sidebar says {:?}", app.global::<crate::SyncUi>().get_side());
+    println!("39 Dropbox: connected and holding; an edit went up ({:?}); sidebar {:?}", state.borrow().sync.local.db_rev, app.global::<crate::SyncUi>().get_side());
+
+    sync::ask(&*mem, "surface")?;
+    sync_ui::changed(app, state);
+    ensure!(matches!(state.borrow().sync.mode, Mode::ReadOnly { .. }), "asked, the box should hand over: {:?}", state.borrow().sync.mode);
+    let lock = sync::read_lock(&*mem)?;
+    ensure!(lock.lock.as_ref().is_some_and(|l| l.released), "the lock was not released");
+    // Looking around a read-only copy writes nothing: every page shows without an error.
+    app.set_notice("".into());
+    crate::controller::reload_pages(app, &mut state.borrow_mut());
+    for page in 0..=8 {
+        app.set_page(page);
+        app.invoke_page_shown(page);
+        ensure!(!app.get_notice().contains("Not saved"), "page {page}, read-only: {:?}", app.get_notice());
+        ensure!(!app.global::<BudgetUi>().get_message().contains("readonly"), "page {page}, read-only: {:?}", app.global::<BudgetUi>().get_message());
+    }
+    let refused = state.borrow().db.set_archived(cat.id, cat.archived).err().context("a read-only database took an edit")?;
+    crate::notice::show(app, format!("{refused:#}").into());
+    ensure!(app.get_notice().starts_with("Not saved"), "refusal said {:?}", app.get_notice());
+    app.set_page(0);
+    println!("   asked by surface: read-only | {} | render {}", app.get_notice(), ms(shot("39-sync-read-only.png")?));
+
+    sync::take(&*mem, "surface", &lock)?;
+    app.global::<crate::SyncUi>().invoke_act();
+    ensure!(matches!(state.borrow().sync.mode, Mode::Asking { .. }), "Take over should ask first: {:?}", state.borrow().sync.mode);
+    sync_ui::tick(app, state, true);
+    ensure!(state.borrow().sync.mode == Mode::Holding, "no answer: the box should take it anyway: {:?}", state.borrow().sync.mode);
+    ensure!(sync::read_lock(&*mem)?.holder("box") == Holder::Me, "the lock is not the box's");
+    state.borrow().db.set_archived(cat.id, cat.archived)?;
+    app.set_page(7);
+    // Tall enough to show the Dropbox card under Splitwise.
+    window.set_size(PhysicalSize::new(W, 1100));
+    println!("   took over again: {} | render {}", app.global::<crate::SyncUi>().get_status(), ms(shot("39b-sync-settings.png")?));
+    window.set_size(PhysicalSize::new(W, H));
+
+    sync_ui::closing(state);
+    ensure!(sync::read_lock(&*mem)?.holder("box") == Holder::Free, "closing did not let go");
+
+    // What a second computer would download: every attachment file, unchanged.
+    let names: Vec<String> = state.borrow().db.all_attachments()?.into_iter().map(|a| a.file).collect();
+    let r: &dyn ledgerly_core::dropbox::Remote = &*mem;
+    for name in &names {
+        let bytes = sync::download_attachment(r, name)?.context("an attachment is missing in Dropbox")?;
+        ensure!(bytes == std::fs::read(state.borrow().sync.attachments_dir.join(name))?, "{name} differs in Dropbox");
+    }
+    println!("   {} attachment files are in Dropbox, byte for byte", names.len());
+    println!("   closing let go of the lock");
+    Ok(())
 }
 
 /// A one-page PDF saying `text` in Helvetica (not embedded), built by hand: header, five objects,

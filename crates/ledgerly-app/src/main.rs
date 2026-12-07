@@ -27,6 +27,7 @@ mod macos_open;
 mod platform;
 mod single;
 mod splitwise_ui;
+mod sync_ui;
 
 use ledgerly_core::paths;
 
@@ -44,6 +45,12 @@ fn main() -> anyhow::Result<()> {
     if let Some(pos) = args.iter().position(|a| a == "--screenshots") {
         let dir = args.get(pos + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "spike-shots".into());
         return headless::run(&dir);
+    }
+    // For trying things out: writes the demo household to <dir>/demo.db.
+    if let Some(pos) = args.iter().position(|a| a == "--demo-db") {
+        let dir = args.get(pos + 1).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
+        println!("{}", demo::create(&dir)?.display());
+        return Ok(());
     }
     if let Some(pos) = args.iter().position(|a| a == "--demo-shots") {
         let dir = args.get(pos + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "demo-shots".into());
@@ -93,6 +100,16 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let saved: f32 = std::fs::read_to_string(&zoom_file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1.0);
     state.borrow_mut().zoom_file = Some(zoom_file);
     state.borrow_mut().splitwise.keyring = true;
+    state.borrow_mut().sync.keyring = true;
+    sync_ui::start(&app, &state, None);
+    {
+        // Closing: the last changes go to Dropbox and the lock is let go first.
+        let state = state.clone();
+        app.window().on_close_requested(move || {
+            sync_ui::closing(&state);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
     if (saved - 1.0).abs() > 0.01 {
         let (weak, state) = (app.as_weak(), state.clone());
         slint::Timer::single_shot(std::time::Duration::from_millis(150), move || {

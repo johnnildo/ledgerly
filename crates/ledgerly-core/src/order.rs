@@ -72,6 +72,10 @@ fn valid_group(name: &str) -> Result<String> {
 impl Db {
     /// Adds a group row for every category group that has none, after the existing ones.
     fn sync_groups(&self) -> Result<()> {
+        // A read-only copy (Dropbox: another computer has it) was kept in step where it was written.
+        if self.conn.is_readonly(rusqlite::MAIN_DB)? {
+            return Ok(());
+        }
         let mut stmt = self.conn.prepare("SELECT name FROM categories ORDER BY name COLLATE NOCASE")?;
         let names: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         for name in names {

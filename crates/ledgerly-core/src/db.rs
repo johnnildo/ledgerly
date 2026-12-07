@@ -437,6 +437,33 @@ impl Db {
         Self::init(conn)
     }
 
+    /// Opens the database for reading only (another computer has it, or Dropbox is not reachable):
+    /// every change is refused by SQLite itself.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version == SCHEMA_VERSION, "the database is from another version of Ledgerly (schema {version}, this build reads {SCHEMA_VERSION})");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        Ok(Self { conn })
+    }
+
+    /// How many rows this connection has changed since it was opened: a change since the last
+    /// upload means there is something to upload.
+    pub fn changes(&self) -> u64 {
+        self.conn.total_changes()
+    }
+
+    /// Writes a consistent copy of the whole database to `dest` (one file, no WAL), for upload.
+    pub fn snapshot(&self, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        self.conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        Ok(())
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }

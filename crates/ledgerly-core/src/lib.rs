@@ -3,6 +3,7 @@
 pub mod budget;
 pub mod cashflow;
 pub mod db;
+pub mod dropbox;
 pub mod ids;
 pub mod import;
 pub mod money;
@@ -12,6 +13,7 @@ pub mod reports;
 pub mod secrets;
 pub mod splits;
 pub mod splitwise;
+pub mod sync;
 pub mod transfers;
 
 pub use order::{Ordering, leaf_of, parent_of};
