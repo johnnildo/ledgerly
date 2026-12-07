@@ -18,13 +18,30 @@ export struct MonthCell {
     left-state: int,
     // The month picked with the arrows.
     current: bool,
+    // The category is budgeted for the year: no plan to type in the month.
+    yearly: bool,
 }
 
-// One line of the Month and Months views: a group header with its totals, a category, or the
-// field where a new category's name is typed.
+// A line's year, in the block left of the months: budget, spent so far, forecast, and how the
+// forecast compares with the budget (whole dollars).
+export struct YearBlock {
+    budget: string,
+    spent: string,
+    forecast: string,
+    diff: string,
+    // 0 on budget, 1 better than budgeted, 2 worse.
+    diff-state: int,
+    // The budget can be typed in (categories only).
+    editable: bool,
+    // Budgeted for the year as a whole (else the budget is its months' plans).
+    yearly: bool,
+}
+
+// One line of the Months view: the net, a section or group header with its totals, or a
+// category.
 export struct BudgetRow {
     is-group: bool,
-    // A section header over the groups: 1 money in, 2 money out.
+    // A section header over the groups: 1 money in, 2 money out, 3 the net.
     section: int,
     id: int,
     name: string,
@@ -40,9 +57,9 @@ export struct BudgetRow {
     left: string,
     // 0 neutral, 1 good, 2 over budget, 3 still to come (income).
     left-state: int,
-    // Spent (or received) as a share of the plan; above 1 when over.
-    progress: float,
     rollover: bool,
+    // Budgeted for the year as a whole.
+    yearly: bool,
     // "carried −56.00" for rollover categories, else "".
     carry: string,
     note: string,
@@ -58,6 +75,7 @@ export struct BudgetRow {
     removable: bool,
     // One cell per month shown in the Months view.
     months: [MonthCell],
+    year: YearBlock,
 }
 
 // One month of one line in the year view. state: 0 nothing planned, 1 within plan, 2 over plan,
@@ -68,16 +86,13 @@ export struct YearCell {
     note: bool,
 }
 
-// kind: 0 category, 1 group header, 2 total line (Income, Expenses, Net).
 export struct YearRow {
     // 0 a category, 1 a group, 2 a total, 3 the "Money in" label, 4 the "Money out" label.
     kind: int,
     id: int,
     name: string,
     cells: [YearCell],
-    total: string,
-    sub: string,
-    over: bool,
+    year: YearBlock,
 }
 
 export struct Suggestion {
@@ -93,11 +108,12 @@ export struct DetailLine {
 }
 
 export global BudgetUi {
-    // 0 = one month, 1 = year grid, 2 = months side by side, 3 = years side by side (as many as fit).
-    in-out property <int> view: 0;
+    // 1 = year grid, 2 = months side by side (as many as fit).
+    in-out property <int> view: 2;
     in property <string> title;
     in property <string> subtitle;
-    in property <[Stat]> stats;
+    // The year the year block shows: the picked month's.
+    in property <string> year-head;
     in property <[BudgetRow]> rows;
     in property <[YearRow]> year-rows;
     in property <[string]> month-labels;
@@ -123,6 +139,9 @@ export global BudgetUi {
     // 0 income, 1 fixed, 2 variable, 3 other expense.
     in property <int> detail-kind;
     in property <bool> detail-rollover;
+    // Budgeted for the year as a whole; then the plan is the year's.
+    in property <bool> detail-yearly;
+    in property <int> detail-year;
     in-out property <string> detail-note;
     in property <[Suggestion]> detail-suggestions;
     in property <[DetailLine]> detail-lines;
@@ -134,6 +153,9 @@ export global BudgetUi {
     callback plan-edited(int, string);
     // In the Months view: which block (0 = leftmost), the category, the text.
     callback plan-edited-at(int, int, string);
+    // The year block: a category's budget for the year on screen.
+    callback year-plan-edited(int, string);
+    callback set-yearly(bool);
     callback open-detail(int);
     callback open-month-note();
     callback save-note(string);
@@ -230,25 +252,12 @@ export component StatTile inherits Card {
     }
 }
 
-component Bar inherits Rectangle {
-    in property <float> progress;
-    in property <color> fill;
-    height: 6px;
-    border-radius: 3px;
-    background: Theme.surface-alt;
-    Rectangle {
-        x: 0;
-        width: parent.width * clamp(root.progress, 0, 1);
-        height: parent.height;
-        border-radius: 3px;
-        background: root.fill;
-    }
-}
-
 // The planned amount, typed in place; Enter or leaving the field saves it.
 component PlanCell inherits Rectangle {
     in property <string> value;
     in property <bool> enabled: true;
+    // Room each side of the number: narrow columns use less.
+    in property <length> pad: 8px;
     callback edited(string);
     property <bool> dirty;
     height: 30px;
@@ -262,8 +271,8 @@ component PlanCell inherits Rectangle {
         clicked => { input.focus(); input.select-all(); }
     }
     input := TextInput {
-        x: 8px;
-        width: parent.width - 16px;
+        x: root.pad;
+        width: parent.width - 2 * root.pad;
         height: parent.height;
         enabled: root.enabled;
         text: root.value;
@@ -299,6 +308,84 @@ component PlanCell inherits Rectangle {
     }
 }
 
+// A line's year: budget (typed in for a category), spent, forecast, and the difference.
+component YearCells inherits Rectangle {
+    in property <YearBlock> fig;
+    in property <int> id;
+    in property <bool> bold;
+    in property <length> w-budget;
+    in property <length> w-num;
+    in property <length> font: Theme.font-sm;
+    // Off where there's no room: the months next to it show what was spent.
+    in property <bool> show-spent: true;
+    in property <length> pad: 8px;
+    background: Theme.info-soft;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 6px;
+        if root.fig.editable: VerticalLayout {
+            width: root.w-budget;
+            alignment: center;
+            PlanCell {
+                pad: root.pad;
+                value: root.fig.budget;
+                edited(text) => { BudgetUi.year-plan-edited(root.id, text); }
+            }
+        }
+        if !root.fig.editable: Text {
+            width: root.w-budget;
+            text: root.fig.budget;
+            font-size: root.font;
+            font-weight: 650;
+            color: Theme.text-muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        if root.show-spent: Text {
+            width: root.w-num;
+            text: root.fig.spent;
+            font-size: root.font;
+            font-weight: root.bold ? 650 : 500;
+            color: root.bold ? Theme.text-muted : Theme.text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Text {
+            width: root.w-num;
+            text: root.fig.forecast;
+            font-size: root.font;
+            font-weight: root.bold ? 650 : 500;
+            color: root.bold ? Theme.text-muted : Theme.text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        Text {
+            width: root.w-num;
+            text: root.fig.diff;
+            font-size: root.font;
+            font-weight: 650;
+            color: root.fig.diff-state == 1 ? Theme.positive : (root.fig.diff-state == 2 ? Theme.negative : Theme.text-muted);
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The year block's column titles.
+component YearHeads inherits HorizontalLayout {
+    in property <length> w-budget;
+    in property <length> w-num;
+    in property <bool> show-spent: true;
+    padding-left: 6px;
+    padding-right: 6px;
+    spacing: 6px;
+    HeaderCell { width: root.w-budget; height: 14px; text: "BUDGET"; align: right; }
+    if root.show-spent: HeaderCell { width: root.w-num; height: 14px; text: "SPENT"; align: right; }
+    HeaderCell { width: root.w-num; height: 14px; text: "FORECAST"; align: right; }
+    HeaderCell { width: root.w-num; height: 14px; text: "+/−"; align: right; }
+}
+
 component MenuItem inherits Rectangle {
     in property <string> text;
     callback clicked;
@@ -319,22 +406,19 @@ component MenuItem inherits Rectangle {
     }
 }
 
-// One line of the Month or Months view. The handle at its left drags it: the line follows the
-// pointer and Rust works out where it landed.
+// One line of the Months view: its year, then a block per month. The handle at its left drags
+// it: the line follows the pointer and Rust works out where it landed.
 component LineRow inherits Rectangle {
     in property <BudgetRow> r;
     in property <int> index;
-    in property <bool> months-view;
-    // Plans can be typed into the blocks (months, not years).
-    in property <bool> plans-editable;
     in property <length> gap;
-    in property <length> w-plan;
-    in property <length> w-actual;
-    in property <length> w-bar;
-    in property <length> w-left;
     in property <length> block;
     in property <length> block-plan;
     in property <length> block-num;
+    in property <length> year-block;
+    in property <length> year-plan;
+    in property <length> year-num;
+    in property <length> cell-pad: 8px;
     property <length> drag-dy;
     property <bool> dragging;
     property <bool> hovered: row-touch.has-hover || grip.has-hover;
@@ -349,7 +433,8 @@ component LineRow inherits Rectangle {
         border-radius: root.dragging ? 6px : 0px;
         background: root.dragging ? Theme.surface
             : (r.section == 1 ? Theme.positive.with-alpha(0.10) : (r.section == 2 ? Theme.negative.with-alpha(0.08)
-            : (r.is-group ? Theme.surface-alt : (root.hovered ? Theme.hover : transparent))));
+            : (r.section == 3 ? Theme.info-soft
+            : (r.is-group ? Theme.surface-alt : (root.hovered ? Theme.hover : transparent)))));
         drop-shadow-blur: root.dragging ? 14px : 0px;
         drop-shadow-color: #00000060;
 
@@ -389,6 +474,7 @@ component LineRow inherits Rectangle {
             spacing: root.gap;
             HorizontalLayout {
                 horizontal-stretch: 1;
+                min-width: 150px;
                 spacing: 8px;
                 alignment: start;
                 Rectangle {
@@ -406,11 +492,11 @@ component LineRow inherits Rectangle {
                     alignment: center;
                     spacing: 2px;
                     if r.section != 0: Text {
-                        text: r.section == 1 ? "↓  MONEY IN" : "↑  MONEY OUT";
+                        text: r.section == 1 ? "↓  MONEY IN" : (r.section == 2 ? "↑  MONEY OUT" : "=  NET");
                         font-size: Theme.font-sm;
                         font-weight: 750;
                         letter-spacing: 0.8px;
-                        color: r.section == 1 ? Theme.positive : Theme.negative;
+                        color: r.section == 1 ? Theme.positive : (r.section == 2 ? Theme.negative : Theme.accent);
                     }
                     if r.section == 0: Text {
                         text: r.name;
@@ -426,7 +512,7 @@ component LineRow inherits Rectangle {
                         color: Theme.text-faint;
                     }
                 }
-                if r.kind != "" && !root.months-view: VerticalLayout { alignment: center; Pill { text: r.kind; } }
+                if r.yearly: VerticalLayout { alignment: center; Pill { text: "Yearly"; fg: Theme.accent; bg: Theme.accent-soft; } }
                 if r.rollover: VerticalLayout {
                     alignment: center;
                     Icon { data: Icons.rollover; width: 14px; height: 14px; color: Theme.text-faint; }
@@ -434,10 +520,6 @@ component LineRow inherits Rectangle {
                 if r.note != "": VerticalLayout {
                     alignment: center;
                     Icon { data: Icons.note; width: 14px; height: 14px; color: Theme.accent; }
-                }
-                if r.ask-why && !root.months-view: VerticalLayout {
-                    alignment: center;
-                    Pill { text: "Why? Add a note"; fg: Theme.warning; bg: Theme.warning-soft; }
                 }
                 if r.is-group && r.group != "" && root.hovered: VerticalLayout {
                     alignment: center;
@@ -449,54 +531,19 @@ component LineRow inherits Rectangle {
                 }
             }
 
-            // One month: planned, actual, a bar, what is left.
-            if !root.months-view && r.is-group: Text {
-                width: root.w-plan;
-                text: r.plan;
-                font-size: Theme.font-md;
-                font-weight: 650;
-                color: Theme.text-muted;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-            if !root.months-view && !r.is-group: VerticalLayout {
-                width: root.w-plan;
-                alignment: center;
-                PlanCell {
-                    value: r.plan;
-                    enabled: r.id > 0;
-                    edited(text) => { BudgetUi.plan-edited(r.id, text); }
-                }
-            }
-            if !root.months-view: Text {
-                width: root.w-actual;
-                text: r.actual;
-                font-size: Theme.font-md;
-                font-weight: r.is-group ? 650 : 500;
-                color: r.income || r.section == 1 ? Theme.positive : (r.is-group ? Theme.text-muted : Theme.text);
-                horizontal-alignment: right;
-                vertical-alignment: center;
-            }
-            if !root.months-view: VerticalLayout {
-                width: root.w-bar;
-                alignment: center;
-                if !r.is-group: Bar {
-                    progress: r.progress;
-                    fill: r.left-state == 2 ? Theme.negative : (r.income ? Theme.positive : Theme.accent);
-                }
-            }
-            if !root.months-view: Text {
-                width: root.w-left;
-                text: r.left;
-                font-size: Theme.font-md;
-                font-weight: 650;
-                color: r.left-state == 1 ? Theme.positive : (r.left-state == 2 ? Theme.negative : (r.left-state == 3 ? Theme.text-faint : Theme.text-muted));
-                horizontal-alignment: right;
-                vertical-alignment: center;
+            // The year: budget, spent, forecast, difference.
+            YearCells {
+                width: root.year-block;
+                fig: r.year;
+                id: r.id;
+                bold: r.is-group;
+                w-budget: root.year-plan;
+                w-num: root.year-num;
+                pad: root.cell-pad;
             }
 
-            // Several months: planned, actual, left for each.
-            if root.months-view: HorizontalLayout {
+            // Each month: planned, actual, left.
+            HorizontalLayout {
                 spacing: root.gap;
                 for c[k] in r.months: Rectangle {
                     width: root.block;
@@ -520,12 +567,22 @@ component LineRow inherits Rectangle {
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
-                        if !r.is-group: VerticalLayout {
+                        if !r.is-group && c.yearly: Text {
+                            width: root.block-plan;
+                            text: "yearly";
+                            font-size: Theme.font-xs;
+                            font-italic: true;
+                            color: Theme.text-faint;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        if !r.is-group && !c.yearly: VerticalLayout {
                             width: root.block-plan;
                             alignment: center;
                             PlanCell {
+                                pad: root.cell-pad;
                                 value: c.plan;
-                                enabled: r.id > 0 && root.plans-editable;
+                                enabled: r.id > 0;
                                 edited(text) => { BudgetUi.plan-edited-at(k, r.id, text); }
                             }
                         }
@@ -584,18 +641,37 @@ component LineRow inherits Rectangle {
 }
 
 export component BudgetPage inherits VerticalLayout {
-    property <length> w-plan: 124px;
-    property <length> w-actual: 112px;
-    property <length> w-bar: 130px;
-    property <length> w-left: 122px;
-    property <length> gap: 16px;
-    property <length> block-plan: 84px;
-    property <length> block-num: 78px;
+    // Narrow windows (two months and the year block don't fit at full size) get tighter columns.
+    // Set from the width in a handler, not a binding: the columns' widths feed back into it.
+    property <bool> compact;
+    property <length> gap: self.compact ? 8px : 16px;
+    property <length> block-plan: self.compact ? 78px : 84px;
+    property <length> block-num: self.compact ? 72px : 78px;
     property <length> block: self.block-plan + 2 * self.block-num + 24px;
-    // Month blocks that fit next to a 200px category column.
-    property <int> fit: max(2, floor((self.width - 2 * Theme.page-padding - 40px - 200px) / (self.block + self.gap)));
+    // The year shows whole dollars, so its columns can be narrower than a month's.
+    property <length> year-plan: self.compact ? 64px : 84px;
+    property <length> year-num: self.compact ? 66px : 78px;
+    property <length> year-block: self.year-plan + 3 * self.year-num + 30px;
+    // The Year view's year block is narrower, to leave room for twelve months.
+    // Below this width it drops its Spent column (the months show it) and narrows the names.
+    property <bool> narrow-year;
+    property <length> grid-plan: 70px;
+    property <length> grid-num: 66px;
+    property <length> grid-year: self.narrow-year ? self.grid-plan + 2 * self.grid-num + 24px : self.grid-plan + 3 * self.grid-num + 30px;
+    property <length> grid-name: self.narrow-year ? 134px : 176px;
+    // Month blocks that fit next to a 200px category column and the year block.
+    property <int> fit: max(2, floor((self.width - 2 * Theme.page-padding - 40px - (self.compact ? 150px : 200px) - self.year-block - self.gap) / (self.block + self.gap)));
+    function size-columns() {
+        self.compact = self.width - 2 * Theme.page-padding - 40px - 200px - (84px + 3 * 78px + 30px) - 16px
+            < 2 * (84px + 2 * 78px + 24px + 16px);
+        self.narrow-year = self.width < 1174px;
+    }
+    changed width => { self.size-columns(); }
     changed fit => { BudgetUi.fit-changed(self.fit); }
-    init => { BudgetUi.fit-changed(self.fit); }
+    init => {
+        self.size-columns();
+        BudgetUi.fit-changed(self.fit);
+    }
 
     padding: Theme.page-padding;
     spacing: 18px;
@@ -609,8 +685,8 @@ export component BudgetPage inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
-                // The Months and Years views put the newest on the left, so there the left arrow
-                // goes forward in time; the Month and Year views go back, as usual.
+                // The Months view puts the newest on the left, so there the left arrow goes
+                // forward in time; the Year view goes back, as usual.
                 VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-left; clicked => { BudgetUi.step(BudgetUi.view >= 2 ? 1 : -1); } } }
                 Text { text: BudgetUi.title; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                 VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-right; clicked => { BudgetUi.step(BudgetUi.view >= 2 ? -1 : 1); } } }
@@ -629,8 +705,6 @@ export component BudgetPage inherits VerticalLayout {
                     padding: 3px;
                     spacing: 2px;
                     Segment { text: "Months"; active: BudgetUi.view == 2; clicked => { BudgetUi.set-view(2); } }
-                    Segment { text: "Month"; active: BudgetUi.view == 0; clicked => { BudgetUi.set-view(0); } }
-                    Segment { text: "Years"; active: BudgetUi.view == 3; clicked => { BudgetUi.set-view(3); } }
                     Segment { text: "Year"; active: BudgetUi.view == 1; clicked => { BudgetUi.set-view(1); } }
                 }
             }
@@ -689,19 +763,14 @@ export component BudgetPage inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
-        spacing: 14px;
-        for s in BudgetUi.stats: StatTile { stat: s; }
-    }
-
     if BudgetUi.message != "": Banner { text: BudgetUi.message; }
 
-    // ---- One month, or several side by side ----
+    // ---- The year, then months side by side ----
     if BudgetUi.view != 1: Card {
         vertical-stretch: 1;
         VerticalLayout {
             // The month's note: why it went the way it did.
-            if BudgetUi.view != 3: Rectangle {
+            Rectangle {
                 height: 44px;
                 background: note-touch.has-hover ? Theme.hover : transparent;
                 note-touch := TouchArea {
@@ -727,28 +796,30 @@ export component BudgetPage inherits VerticalLayout {
                 }
             }
             Divider { }
-            if BudgetUi.view == 0: Rectangle {
-                height: 38px;
-                background: Theme.surface-alt;
-                HorizontalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    spacing: root.gap;
-                    HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
-                    HeaderCell { width: root.w-plan; text: "PLANNED"; align: right; }
-                    HeaderCell { width: root.w-actual; text: "ACTUAL"; align: right; }
-                    Rectangle { width: root.w-bar; }
-                    HeaderCell { width: root.w-left; text: "LEFT"; align: right; }
-                }
-            }
-            if BudgetUi.view == 2 || BudgetUi.view == 3: Rectangle {
+            Rectangle {
                 height: 52px;
                 background: Theme.surface-alt;
                 HorizontalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
                     spacing: root.gap;
-                    HeaderCell { horizontal-stretch: 1; text: "CATEGORY"; }
+                    HeaderCell { horizontal-stretch: 1; min-width: 150px; text: "CATEGORY"; }
+                    Rectangle {
+                      width: root.year-block;
+                      background: Theme.info-soft;
+                      VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: BudgetUi.year-head;
+                            font-size: Theme.font-md;
+                            font-weight: 700;
+                            color: Theme.accent;
+                            horizontal-alignment: center;
+                        }
+                        YearHeads { w-budget: root.year-plan; w-num: root.year-num; }
+                      }
+                    }
                     for h[k] in BudgetUi.month-heads: Rectangle {
                       width: root.block;
                       if k > 0: Rectangle {
@@ -789,16 +860,14 @@ export component BudgetPage inherits VerticalLayout {
                 for r[i] in BudgetUi.rows: LineRow {
                     r: r;
                     index: i;
-                    months-view: BudgetUi.view == 2 || BudgetUi.view == 3;
-                    plans-editable: BudgetUi.view == 2;
                     gap: root.gap;
-                    w-plan: root.w-plan;
-                    w-actual: root.w-actual;
-                    w-bar: root.w-bar;
-                    w-left: root.w-left;
                     block: root.block;
                     block-plan: root.block-plan;
                     block-num: root.block-num;
+                    year-block: root.year-block;
+                    year-plan: root.year-plan;
+                    year-num: root.year-num;
+                    cell-pad: root.compact ? 3px : 8px;
                 }
             }
             Divider { }
@@ -809,7 +878,7 @@ export component BudgetPage inherits VerticalLayout {
                 spacing: 10px;
                 Text {
                     horizontal-stretch: 1;
-                    text: "Drag a row by the handle at its left to reorder it or move it to another group. Double-click a group to rename it; + on a group adds a category to it. A new group starts with its first category: New category, then Group:Name.";
+                    text: "The year block follows the picked month's year: type a category's budget for the year there (a monthly category's is spread over its months). Drag a row by the handle at its left to reorder it or move it to another group. Double-click a group to rename it; + on a group adds a category to it.";
                     font-size: Theme.font-xs;
                     color: Theme.text-faint;
                     wrap: word-wrap;
@@ -830,9 +899,16 @@ export component BudgetPage inherits VerticalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
                     spacing: 4px;
-                    HeaderCell { width: 196px; text: "CATEGORY"; }
-                    for label in BudgetUi.month-labels: HeaderCell { horizontal-stretch: 1; min-width: 50px; text: label; align: right; }
-                    HeaderCell { width: 96px; text: "YEAR"; align: right; }
+                    HeaderCell { width: root.grid-name; text: "CATEGORY"; }
+                    Rectangle {
+                        width: root.grid-year;
+                        background: Theme.info-soft;
+                        VerticalLayout {
+                            alignment: center;
+                            YearHeads { w-budget: root.grid-plan; w-num: root.grid-num; show-spent: !root.narrow-year; }
+                        }
+                    }
+                    for label in BudgetUi.month-labels: HeaderCell { horizontal-stretch: 1; min-width: 45px; text: label; align: right; }
                 }
             }
             Divider { }
@@ -847,7 +923,7 @@ export component BudgetPage inherits VerticalLayout {
                         padding-right: 20px;
                         spacing: 4px;
                         Text {
-                            width: r.kind == 0 ? 184px : 196px;
+                            width: r.kind == 0 ? root.grid-name - 12px : root.grid-name;
                             text: r.name;
                             font-size: r.kind == 0 || r.kind >= 3 ? Theme.font-sm : Theme.font-md;
                             font-weight: r.kind == 0 ? 500 : (r.kind >= 3 ? 750 : 700);
@@ -856,9 +932,19 @@ export component BudgetPage inherits VerticalLayout {
                             overflow: elide;
                             vertical-alignment: center;
                         }
+                        YearCells {
+                            width: root.grid-year;
+                            fig: r.year;
+                            id: r.id;
+                            bold: r.kind != 0;
+                            w-budget: root.grid-plan;
+                            w-num: root.grid-num;
+                            show-spent: !root.narrow-year;
+                            font: Theme.font-xs;
+                        }
                         for c[i] in r.cells: Rectangle {
                             horizontal-stretch: 1;
-                            min-width: 50px;
+                            min-width: 45px;
                             border-radius: 5px;
                             background: c.state == 2 ? Theme.negative.with-alpha(0.13)
                                 : (c.state == 1 ? Theme.positive.with-alpha(0.09)
@@ -889,23 +975,6 @@ export component BudgetPage inherits VerticalLayout {
                                 background: Theme.accent;
                             }
                         }
-                        VerticalLayout {
-                            width: 96px;
-                            alignment: center;
-                            Text {
-                                text: r.total;
-                                font-size: Theme.font-sm;
-                                font-weight: 650;
-                                color: r.over ? Theme.negative : Theme.text;
-                                horizontal-alignment: right;
-                            }
-                            if r.sub != "": Text {
-                                text: r.sub;
-                                font-size: Theme.font-xs;
-                                color: Theme.text-faint;
-                                horizontal-alignment: right;
-                            }
-                        }
                     }
                     Rectangle {
                         y: parent.height - 1px;
@@ -921,7 +990,7 @@ export component BudgetPage inherits VerticalLayout {
                 padding-left: 20px;
                 spacing: 16px;
                 Text {
-                    text: "Months that are over show what was spent; green within the plan, red over it. Later months show the plan in italics. A dot marks a note. Click a month to open it.";
+                    text: "Budget, spent and forecast are for the whole year; a category budgeted for the year counts its amount until it is spent. Months that are over show what was spent; green within the plan, red over it. Later months show the plan in italics. A dot marks a note. Click a month to open it.";
                     font-size: Theme.font-xs;
                     color: Theme.text-faint;
                     wrap: word-wrap;
@@ -994,7 +1063,13 @@ export component BudgetDetail inherits Rectangle {
             spacing: 8px;
             alignment: start;
             vertical-stretch: 0;
-            Text { text: "PLANNED"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            Text {
+                text: BudgetUi.detail-yearly ? "BUDGET FOR " + BudgetUi.detail-year : "PLANNED";
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                letter-spacing: 0.6px;
+                color: Theme.text-muted;
+            }
             HorizontalLayout {
                 spacing: 8px;
                 plan-input := InputField {
@@ -1044,7 +1119,27 @@ export component BudgetDetail inherits Rectangle {
                     Segment { horizontal-stretch: 1; text: "Other"; active: BudgetUi.detail-kind == 3; clicked => { BudgetUi.set-kind(3); } }
                 }
             }
-            HorizontalLayout {
+            Text { text: "BUDGET PER"; font-size: Theme.font-xs; font-weight: 600; letter-spacing: 0.6px; color: Theme.text-muted; }
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    Segment { horizontal-stretch: 1; text: "Month"; active: !BudgetUi.detail-yearly; clicked => { BudgetUi.set-yearly(false); } }
+                    Segment { horizontal-stretch: 1; text: "Year"; active: BudgetUi.detail-yearly; clicked => { BudgetUi.set-yearly(true); } }
+                }
+            }
+            Text {
+                text: BudgetUi.detail-yearly
+                    ? "One amount for the whole year (repairs, travel, gifts): its months show what was spent, and the year shows how much is left."
+                    : "A plan for each month.";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                wrap: word-wrap;
+            }
+            if !BudgetUi.detail-yearly: HorizontalLayout {
                 spacing: 10px;
                 Text {
                     horizontal-stretch: 1;

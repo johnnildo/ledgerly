@@ -3,6 +3,11 @@
 //! rest). Notes explain a month or one category in a month. Bills are scheduled items that feed
 //! the plan, show what is still due, and are matched to imported transactions.
 //!
+//! A category can instead be budgeted for the year as a whole (repairs, travel, gifts): one amount
+//! per year and no monthly plans. Its months show only what was spent, and its year forecast is
+//! the bigger of the year's amount and what was spent so far, so the amount counts as still to be
+//! spent until it is used up or the year ends.
+//!
 //! Amounts are signed like transactions: an expense plan is negative, an income plan positive.
 //! A line's balance is actual − plan (+ carry-over), so positive is good for both.
 
@@ -134,6 +139,8 @@ pub struct BudgetCategory {
     pub kind: Kind,
     /// Unspent (or overspent) money carries into the next month.
     pub rollover: bool,
+    /// Budgeted for the year as a whole instead of month by month.
+    pub yearly: bool,
     pub tx_count: i64,
     pub last_date: Option<String>,
 }
@@ -389,7 +396,10 @@ pub enum Fill {
 #[derive(Debug, Default, Clone)]
 pub struct BudgetData {
     pub categories: Vec<BudgetCategory>,
+    /// Monthly plans; a yearly category's are left out.
     pub plans: HashMap<(Month, i64), i64>,
+    /// The year's amount of each yearly category.
+    pub year_plans: HashMap<(i32, i64), i64>,
     /// Sum of transactions per month and category; Off categories are left out.
     pub actuals: HashMap<(Month, i64), i64>,
     /// Category 0 holds the note for the whole month.
@@ -405,6 +415,8 @@ pub struct Line {
     pub kind: Kind,
     pub archived: bool,
     pub rollover: bool,
+    /// Budgeted for the year: no monthly plan, so `plan` is 0.
+    pub yearly: bool,
     pub plan: i64,
     pub actual: i64,
     /// Balance carried in from earlier months (rollover categories only).
@@ -454,7 +466,7 @@ impl Totals {
                     self.variable_plan += l.plan;
                     self.variable_actual += l.actual;
                 }
-                if l.plan == 0 {
+                if l.plan == 0 && !l.yearly {
                     self.unplanned += l.actual;
                 }
             }
@@ -474,6 +486,33 @@ fn round_dollars(cents: i64) -> i64 {
     ((cents as f64 / 100.0).round() as i64) * 100
 }
 
+/// One category's year, signed like transactions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct YearFigures {
+    /// The year's budget: the year's amount for a yearly category, else the months' plans (a
+    /// month that is over and had no plan at all counts what was spent).
+    pub plan: i64,
+    /// What came in or went out so far.
+    pub actual: i64,
+    /// How the year should end (see `BudgetData::year_figures`).
+    pub forecast: i64,
+}
+
+impl YearFigures {
+    /// Positive: the year should end under budget (expense) or above it (income).
+    pub fn balance(&self) -> i64 {
+        self.forecast - self.plan
+    }
+}
+
+/// A year's amount split over its twelve months: whole dollars each, December takes what is left.
+pub fn spread_year(cents: i64) -> [i64; 12] {
+    let each = cents / 12 / 100 * 100;
+    let mut months = [each; 12];
+    months[11] = cents - each * 11;
+    months
+}
+
 impl BudgetData {
     fn category(&self, id: i64) -> Option<&BudgetCategory> {
         self.categories.iter().find(|c| c.id == id)
@@ -491,6 +530,45 @@ impl BudgetData {
         self.actuals.get(&(m, id)).copied().unwrap_or(0)
     }
 
+    pub fn is_yearly(&self, id: i64) -> bool {
+        self.category(id).is_some_and(|c| c.yearly)
+    }
+
+    /// The amount set for a yearly category's year; 0 when none.
+    pub fn year_plan(&self, year: i32, id: i64) -> i64 {
+        self.year_plans.get(&(year, id)).copied().unwrap_or(0)
+    }
+
+    /// What came in or went out in a category over a whole year.
+    pub fn year_actual(&self, year: i32, id: i64) -> i64 {
+        (1..=12).map(|i| self.actual(Month::new(year, i), id)).sum()
+    }
+
+    /// True when some category has a plan in the month.
+    pub fn month_planned(&self, m: Month) -> bool {
+        self.plans.keys().any(|(pm, _)| *pm == m)
+    }
+
+    /// A category's year seen from `today`. Monthly: the months' plans (a month that is over and
+    /// had no plan at all counts what was spent), what happened so far, and the months' forecasts
+    /// added up. Yearly: the year's amount, and as forecast the bigger of it and what was spent,
+    /// until the year is over; then what was spent. A year that is over with no amount set counts
+    /// what was spent as its budget, like an unplanned month.
+    pub fn year_figures(&self, id: i64, year: i32, today: Month) -> YearFigures {
+        let months = (1..=12).map(|i| Month::new(year, i));
+        let actual: i64 = months.clone().map(|m| self.actual(m, id)).sum();
+        if self.is_yearly(id) {
+            let over = year < today.year;
+            let stored = self.year_plan(year, id);
+            let plan = if stored == 0 && over { actual } else { stored };
+            let forecast = if over || actual.abs() > plan.abs() { actual } else { plan };
+            return YearFigures { plan, actual, forecast };
+        }
+        let plan = months.clone().map(|m| if m < today && !self.month_planned(m) { self.actual(m, id) } else { self.plan(m, id) }).sum();
+        let forecast = months.map(|m| self.forecast(id, m, today)).sum();
+        YearFigures { plan, actual, forecast }
+    }
+
     /// Categories that belong on the budget for `from..=to`: everything with a plan or money in
     /// that period, plus active ones used in the twelve months before (or never used: new ones).
     /// Income first, then in the user's order; Uncategorised last.
@@ -504,7 +582,7 @@ impl BudgetData {
                 }
                 m = m.add(1);
             }
-            false
+            (from.year..=to.year).any(|y| self.year_plan(y, id) != 0)
         };
         let mut ids: Vec<&BudgetCategory> = self
             .categories
@@ -555,6 +633,7 @@ impl BudgetData {
             kind: self.kind(id),
             archived: c.is_some_and(|c| c.archived),
             rollover: c.is_some_and(|c| c.rollover),
+            yearly: c.is_some_and(|c| c.yearly),
             plan: self.plan(m, id),
             actual: self.actual(m, id),
             carry: self.carry_in(id, m),
@@ -587,22 +666,18 @@ impl BudgetData {
         }
     }
 
-    /// Totals for the year: (plan, actual to date, forecast), each summed in the `plan` fields.
-    /// A month that is over and had no plan at all counts what was spent as its plan, like the
-    /// Sheet's Total Budgeted; so the year's plan stays comparable before budgeting started.
+    /// Totals for the year: (plan, actual to date, forecast), each summed in both the `plan` and
+    /// the `actual` fields; see `year_figures`. A month that is over and had no plan at all counts
+    /// what was spent as its plan, like the Sheet's Total Budgeted; so the year's plan stays
+    /// comparable before budgeting started.
     pub fn year_totals(&self, year: i32, today: Month) -> (Totals, Totals, Totals) {
         let (mut plan, mut actual, mut forecast) = (Totals::default(), Totals::default(), Totals::default());
-        let ids = self.visible(Month::new(year, 1), Month::new(year, 12));
-        for m in (1..=12).map(|i| Month::new(year, i)) {
-            let unplanned_past = m < today && !self.plans.keys().any(|(pm, _)| *pm == m);
-            for &id in &ids {
-                let l = self.line(id, m);
-                let p = if unplanned_past { l.actual } else { l.plan };
-                plan.add(&Line { plan: p, actual: p, ..l.clone() });
-                actual.add(&Line { plan: l.actual, ..l.clone() });
-                let f = self.forecast(id, m, today);
-                forecast.add(&Line { plan: f, actual: f, ..l });
-            }
+        for id in self.visible(Month::new(year, 1), Month::new(year, 12)) {
+            let l = self.line(id, Month::new(year, 1));
+            let f = self.year_figures(id, year, today);
+            plan.add(&Line { plan: f.plan, actual: f.plan, ..l.clone() });
+            actual.add(&Line { plan: f.actual, actual: f.actual, ..l.clone() });
+            forecast.add(&Line { plan: f.forecast, actual: f.forecast, ..l });
         }
         (plan, actual, forecast)
     }
@@ -632,11 +707,11 @@ impl BudgetData {
         (v != 0).then_some(v)
     }
 
-    /// Plans for every visible category of `m` that has none yet.
+    /// Plans for every visible monthly category of `m` that has none yet.
     pub fn fill_month(&self, m: Month, fill: Fill, today: Month) -> Vec<(Month, i64, i64)> {
         self.visible(m, m)
             .into_iter()
-            .filter(|&id| id != UNCATEGORISED && self.plan(m, id) == 0)
+            .filter(|&id| id != UNCATEGORISED && !self.is_yearly(id) && self.plan(m, id) == 0)
             .filter_map(|id| Some((m, id, self.suggest(id, m, fill, today)?)))
             .collect()
     }
@@ -650,7 +725,7 @@ impl BudgetData {
         let reference = self.plans.keys().map(|(m, _)| *m).filter(|m| *m < first).max();
         let mut out = Vec::new();
         for id in self.visible(first.add(-12), last) {
-            if id == UNCATEGORISED || self.category(id).is_some_and(|c| c.archived) {
+            if id == UNCATEGORISED || self.category(id).is_some_and(|c| c.archived || c.yearly) {
                 continue;
             }
             let latest = reference.map(|r| self.plan(r, id)).filter(|v| *v != 0);
@@ -669,6 +744,22 @@ impl BudgetData {
             }
         }
         out
+    }
+
+    /// Amounts for the yearly categories that have none for `year`: the year before's amount,
+    /// else what was spent the year before, in whole dollars.
+    pub fn plan_year_amounts(&self, year: i32) -> Vec<(i64, i64)> {
+        self.categories
+            .iter()
+            .filter(|c| c.yearly && !c.archived && c.kind != Kind::Off && self.year_plan(year, c.id) == 0)
+            .filter_map(|c| {
+                let v = match self.year_plan(year - 1, c.id) {
+                    0 => round_dollars(self.year_actual(year - 1, c.id)),
+                    v => v,
+                };
+                (v != 0).then_some((c.id, v))
+            })
+            .collect()
     }
 }
 
@@ -699,7 +790,7 @@ fn date(s: &str) -> rusqlite::Result<NaiveDate> {
 impl Db {
     pub fn budget_categories(&self) -> Result<Vec<BudgetCategory>> {
         let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.name, c.archived, c.budget_kind, c.rollover, COUNT(t.id), MAX(t.date)
+            "SELECT c.id, c.name, c.archived, c.budget_kind, c.rollover, COUNT(t.id), MAX(t.date), c.yearly
              FROM categories c LEFT JOIN transactions t ON t.category_id = c.id
              GROUP BY c.id ORDER BY c.name COLLATE NOCASE",
         )?;
@@ -712,6 +803,7 @@ impl Db {
                 name,
                 archived: r.get(2)?,
                 rollover: r.get(4)?,
+                yearly: r.get(7)?,
                 tx_count: r.get(5)?,
                 last_date: r.get(6)?,
             })
@@ -746,14 +838,94 @@ impl Db {
     }
 
     pub fn set_rollover(&self, id: i64, on: bool) -> Result<()> {
+        ensure!(!on || !self.is_yearly(id)?, "a category budgeted for the year does not carry money from month to month");
         let n = self.conn.execute("UPDATE categories SET rollover = ?2 WHERE id = ?1", params![id, on])?;
         ensure!(n == 1, "category {id} not found");
+        Ok(())
+    }
+
+    fn is_yearly(&self, id: i64) -> Result<bool> {
+        self.conn
+            .query_row("SELECT yearly FROM categories WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?
+            .with_context(|| format!("category {id} not found"))
+    }
+
+    /// Budgets a category for the year as a whole (`on`) or month by month. The first time it
+    /// goes yearly, each year that has monthly plans gets their sum as its amount. Monthly plans
+    /// are kept either way, so switching back brings them back. Rollover goes off.
+    pub fn set_yearly(&mut self, id: i64, on: bool) -> Result<()> {
+        let t = self.conn.transaction()?;
+        let n = t.execute("UPDATE categories SET yearly = ?2, rollover = CASE WHEN ?2 THEN 0 ELSE rollover END WHERE id = ?1", params![id, on])?;
+        ensure!(n == 1, "category {id} not found");
+        let has_amounts: bool = t.query_row("SELECT EXISTS (SELECT 1 FROM year_plans WHERE category_id = ?1)", params![id], |r| r.get(0))?;
+        if on && !has_amounts {
+            t.execute(
+                "INSERT INTO year_plans (year, category_id, cents)
+                 SELECT CAST(substr(month, 1, 4) AS INTEGER), category_id, SUM(cents) FROM budget_plans
+                 WHERE category_id = ?1 GROUP BY 1 HAVING SUM(cents) != 0",
+                params![id],
+            )?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+
+    /// Sets (or with 0 clears) a yearly category's amount for one year.
+    pub fn set_year_plan(&self, year: i32, category_id: i64, cents: i64) -> Result<()> {
+        ensure!(self.is_yearly(category_id)?, "this category is budgeted month by month");
+        if cents == 0 {
+            self.conn.execute("DELETE FROM year_plans WHERE year = ?1 AND category_id = ?2", params![year, category_id])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO year_plans (year, category_id, cents) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (year, category_id) DO UPDATE SET cents = excluded.cents",
+                params![year, category_id, cents],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes many yearly amounts in one transaction.
+    pub fn set_year_plans(&mut self, year: i32, amounts: &[(i64, i64)]) -> Result<()> {
+        let t = self.conn.transaction()?;
+        for (id, cents) in amounts {
+            t.execute(
+                "INSERT INTO year_plans (year, category_id, cents) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (year, category_id) DO UPDATE SET cents = excluded.cents",
+                params![year, id, cents],
+            )?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+
+    /// A monthly category's amount for a whole year, split over its months (see `spread_year`);
+    /// 0 clears the year's plans.
+    pub fn set_year_spread(&mut self, year: i32, category_id: i64, cents: i64) -> Result<()> {
+        ensure!(category_id != UNCATEGORISED, "pick a category to plan for");
+        ensure!(!self.is_yearly(category_id)?, "this category is budgeted for the year as a whole");
+        let t = self.conn.transaction()?;
+        for (i, v) in spread_year(cents).into_iter().enumerate() {
+            let m = Month::new(year, i as u32 + 1).to_string();
+            if v == 0 {
+                t.execute("DELETE FROM budget_plans WHERE month = ?1 AND category_id = ?2", params![m, category_id])?;
+            } else {
+                t.execute(
+                    "INSERT INTO budget_plans (month, category_id, cents) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (month, category_id) DO UPDATE SET cents = excluded.cents",
+                    params![m, category_id, v],
+                )?;
+            }
+        }
+        t.commit()?;
         Ok(())
     }
 
     /// Sets (or with 0 clears) the plan of one category for one month.
     pub fn set_plan(&self, m: Month, category_id: i64, cents: i64) -> Result<()> {
         ensure!(category_id != UNCATEGORISED, "pick a category to plan for");
+        ensure!(cents == 0 || !self.is_yearly(category_id)?, "this category is budgeted for the year as a whole: set its amount in the year");
         if cents == 0 {
             self.conn.execute("DELETE FROM budget_plans WHERE month = ?1 AND category_id = ?2", params![m.to_string(), category_id])?;
         } else {
@@ -880,10 +1052,20 @@ impl Db {
         let month = |s: String| Month::parse(&s).ok_or_else(|| anyhow::anyhow!("bad month {s:?}"));
 
         let mut plans = HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT month, category_id, cents FROM budget_plans")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT p.month, p.category_id, p.cents FROM budget_plans p JOIN categories c ON c.id = p.category_id WHERE c.yearly = 0",
+        )?;
         for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (m, id, cents) = r?;
             plans.insert((month(m)?, id), cents);
+        }
+        let mut year_plans = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT p.year, p.category_id, p.cents FROM year_plans p JOIN categories c ON c.id = p.category_id WHERE c.yearly = 1",
+        )?;
+        for r in stmt.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (y, id, cents) = r?;
+            year_plans.insert((y, id), cents);
         }
         let mut notes = HashMap::new();
         let mut stmt = self.conn.prepare("SELECT month, category_id, text FROM budget_notes")?;
@@ -901,7 +1083,7 @@ impl Db {
                 actuals.insert((month(m)?, id), cents);
             }
         }
-        Ok(BudgetData { categories, plans, actuals, notes, bills: self.bills()?, ordering: self.ordering()? })
+        Ok(BudgetData { categories, plans, year_plans, actuals, notes, bills: self.bills()?, ordering: self.ordering()? })
     }
 }
 
@@ -995,7 +1177,7 @@ mod tests {
 
     fn data() -> BudgetData {
         let cat = |id: i64, name: &str, kind: Kind, rollover: bool| BudgetCategory {
-            id, name: name.into(), archived: false, kind, rollover, tx_count: 5, last_date: Some("2026-11-10".into()),
+            id, name: name.into(), archived: false, kind, rollover, yearly: false, tx_count: 5, last_date: Some("2026-11-10".into()),
         };
         let m = |i: u32| Month::new(2026, i);
         let mut data = BudgetData {
@@ -1056,6 +1238,49 @@ mod tests {
         assert_eq!(plan.expense_plan, -75_000 * 3 - 5_000 * 3 - 185_000);
         assert_eq!(actual.expense_plan, -80_000 - 62_480 - 40_120 - 15_600 - 1_000 - 185_000 - 2_500);
         assert_eq!(forecast.expense_plan, -80_000 - 62_480 - 75_000 - 15_600 - 5_000 - 185_000 - 2_500);
+    }
+
+    #[test]
+    fn a_yearly_category_counts_its_amount_until_it_is_spent() {
+        let mut data = data();
+        let repairs = BudgetCategory { id: 8, name: "Housing:Repairs".into(), yearly: true, ..data.categories[1].clone() };
+        data.categories.push(repairs);
+        data.year_plans.insert((2026, 8), -120_000);
+        let today = Month::new(2026, 11);
+        let year = |data: &BudgetData| data.year_figures(8, 2026, today);
+        assert_eq!(year(&data), YearFigures { plan: -120_000, actual: 0, forecast: -120_000 }, "nothing spent: the whole amount is still to come");
+        data.actuals.insert((Month::new(2026, 9), 8), -90_000);
+        assert_eq!(year(&data).forecast, -120_000, "900 of 1,200 spent: on budget");
+        data.actuals.insert((today, 8), -40_000);
+        assert_eq!((year(&data).forecast, year(&data).balance()), (-130_000, -10_000), "1,300 spent: 100 over");
+        assert_eq!(data.year_figures(8, 2026, Month::new(2027, 1)).forecast, -130_000, "a year that is over: what was spent");
+        data.actuals.remove(&(today, 8));
+        assert_eq!(data.year_figures(8, 2026, Month::new(2027, 1)).balance(), 30_000, "300 left over at the end of the year");
+
+        // Its months have no plan: nothing counts as unplanned, nothing is filled.
+        let (lines, t) = data.month(today.add(-2));
+        assert!(lines.iter().any(|l| l.category_id == 8 && l.yearly && l.plan == 0));
+        assert_eq!(t.unplanned, 0);
+        assert!(data.fill_month(today.add(1), Fill::Average3, today).iter().all(|(_, id, _)| *id != 8));
+        assert!(data.plan_year(2027, today).iter().all(|(_, id, _)| *id != 8));
+        assert_eq!(data.plan_year_amounts(2027), [(8, -120_000)], "next year starts from this year's amount");
+        data.year_plans.clear();
+        assert_eq!(data.plan_year_amounts(2027), [(8, -90_000)], "or from what was spent");
+
+        // The year's totals use the yearly forecast.
+        data.year_plans.insert((2026, 8), -120_000);
+        let (plan, _, forecast) = data.year_totals(2026, today);
+        let (plan_without, _, forecast_without) = { let mut d = data.clone(); d.categories.pop(); d.year_totals(2026, today) };
+        assert_eq!(forecast.expense_plan - forecast_without.expense_plan, -120_000);
+        assert_eq!(plan.expense_plan - plan_without.expense_plan, -120_000);
+    }
+
+    #[test]
+    fn a_year_spreads_over_its_months_in_whole_dollars() {
+        assert_eq!(spread_year(-900_000), [-75_000; 12]);
+        let s = spread_year(100_000);
+        assert_eq!((s[0], s[11], s.iter().sum::<i64>()), (8_300, 8_700, 100_000));
+        assert_eq!(spread_year(0), [0; 12]);
     }
 
     #[test]
@@ -1133,6 +1358,51 @@ mod tests {
         db.delete_bill(id).unwrap();
         let data = db.budget_data().unwrap();
         assert!(data.plans.is_empty() && data.month_note(nov).is_empty() && data.bills.is_empty());
+    }
+
+    #[test]
+    fn yearly_categories_are_stored() {
+        let mut db = Db::open_in_memory().unwrap();
+        let gifts = db.add_category("Purchases:Gifts").unwrap();
+        let food = db.add_category("Food:Groceries").unwrap();
+        let (nov, dec) = (Month::new(2026, 11), Month::new(2026, 12));
+        db.set_plan(nov, gifts, -5_000).unwrap();
+        db.set_plan(dec, gifts, -45_000).unwrap();
+        db.set_plan(Month::new(2025, 12), gifts, -40_000).unwrap();
+        db.set_rollover(gifts, true).unwrap();
+        db.set_yearly(gifts, true).unwrap();
+        let data = db.budget_data().unwrap();
+        assert!(data.is_yearly(gifts) && !data.categories.iter().any(|c| c.id == gifts && c.rollover), "yearly, rollover off");
+        assert_eq!((data.year_plan(2026, gifts), data.year_plan(2025, gifts)), (-50_000, -40_000), "each year starts from its months' plans");
+        assert_eq!(data.plan(dec, gifts), 0, "its monthly plans are not used");
+        assert!(db.set_plan(dec, gifts, -1_000).is_err() && db.set_rollover(gifts, true).is_err());
+        assert!(db.set_year_plan(2026, food, -1_000).is_err(), "a monthly category has no year amount");
+
+        db.set_year_plan(2027, gifts, -120_000).unwrap();
+        db.set_year_plan(2025, gifts, 0).unwrap();
+        db.set_year_plans(2028, &[(gifts, -130_000)]).unwrap();
+        let data = db.budget_data().unwrap();
+        assert_eq!((data.year_plan(2027, gifts), data.year_plan(2025, gifts), data.year_plan(2028, gifts)), (-120_000, 0, -130_000));
+
+        db.set_yearly(gifts, false).unwrap();
+        let data = db.budget_data().unwrap();
+        assert_eq!((data.plan(dec, gifts), data.year_plan(2027, gifts)), (-45_000, 0), "back to monthly: the plans are back");
+        db.set_yearly(gifts, true).unwrap();
+        assert_eq!(db.budget_data().unwrap().year_plan(2027, gifts), -120_000, "and the year amounts are kept for next time");
+
+        db.set_year_spread(2027, food, -900_000).unwrap();
+        let data = db.budget_data().unwrap();
+        assert!((1..=12).all(|i| data.plan(Month::new(2027, i), food) == -75_000));
+        assert!(db.set_year_spread(2027, gifts, -1_000).is_err());
+
+        // Merging adds the year amounts up; deleting takes them away.
+        let other = db.add_category("Purchases:Presents").unwrap();
+        db.set_yearly(other, true).unwrap();
+        db.set_year_plan(2027, other, -10_000).unwrap();
+        db.rename_category(other, "Purchases:Gifts", true).unwrap();
+        assert_eq!(db.budget_data().unwrap().year_plan(2027, gifts), -130_000);
+        db.delete_category(gifts).unwrap();
+        assert!(db.budget_data().unwrap().year_plans.is_empty());
     }
 
     fn db_bill() -> NewBill {
