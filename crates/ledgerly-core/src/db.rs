@@ -186,6 +186,15 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX transactions_split ON transactions(split_of);",
     // 17: the date, payee, memo or amount was changed by hand after the row came in.
     "ALTER TABLE transactions ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;",
+    // 18: a category can be budgeted for the year as a whole: one amount per year. Its monthly
+    // plans stay stored but unused, so switching it back to monthly brings them back.
+    "ALTER TABLE categories ADD COLUMN yearly INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE year_plans (
+         year        INTEGER NOT NULL,
+         category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+         cents       INTEGER NOT NULL,
+         PRIMARY KEY (year, category_id)
+     );",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
@@ -1068,6 +1077,11 @@ impl Db {
                 params![id, into_id],
             )?;
             t.execute(
+                "INSERT INTO year_plans (year, category_id, cents) SELECT year, ?2, cents FROM year_plans WHERE category_id = ?1
+                 ON CONFLICT (year, category_id) DO UPDATE SET cents = cents + excluded.cents",
+                params![id, into_id],
+            )?;
+            t.execute(
                 "INSERT INTO budget_notes (month, category_id, text) SELECT month, ?2, text FROM budget_notes WHERE category_id = ?1
                  ON CONFLICT (month, category_id) DO UPDATE SET text = text || char(10) || excluded.text",
                 params![id, into_id],
@@ -1139,7 +1153,7 @@ impl Db {
         let t = self.conn.transaction()?;
         let n = t.execute("UPDATE transactions SET category_id = NULL WHERE category_id = ?1", params![id])?;
         t.execute("UPDATE bills SET category_id = NULL WHERE category_id = ?1", params![id])?;
-        for table in ["budget_plans", "budget_notes", "shared_categories", "category_aliases"] {
+        for table in ["budget_plans", "year_plans", "budget_notes", "shared_categories", "category_aliases"] {
             t.execute(&format!("DELETE FROM {table} WHERE category_id = ?1"), params![id])?;
         }
         t.execute("DELETE FROM categories WHERE id = ?1", params![id])?;

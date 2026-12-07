@@ -4,7 +4,7 @@
 use crate::AppWindow;
 use crate::applog::logged;
 use crate::accounts::{Accounts, balance};
-use crate::budget::{Budget, Detail, Move, Period};
+use crate::budget::{Budget, Detail, Move};
 use crate::{BillsUi, BudgetUi, CashflowUi, ImportUi};
 use crate::categories::{Categories, PendingMerge, split_name};
 use crate::picker::Picker;
@@ -1135,9 +1135,9 @@ fn push_budget(app: &AppWindow, st: &AppState) {
     let b = &st.budget;
     ui.set_view(b.view_index());
     ui.set_title(b.title().into());
+    ui.set_year_head(b.year_head().into());
     if b.year_view {
         ui.set_year_rows(ModelRc::new(VecModel::from(b.year_rows(today))));
-        ui.set_stats(ModelRc::new(VecModel::from(b.year_stats(today))));
         ui.set_subtitle(b.subtitle(today, &Default::default()).into());
     } else {
         let (rows, totals) = b.month_rows(today);
@@ -1145,13 +1145,11 @@ fn push_budget(app: &AppWindow, st: &AppState) {
         ui.set_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_month_heads(ModelRc::new(VecModel::from(b.month_heads())));
         ui.set_picked_head(b.picked_block());
-        let stats = if b.years_view { b.year_stats(today) } else { b.month_stats(&totals, today) };
-        ui.set_stats(ModelRc::new(VecModel::from(stats)));
         ui.set_subtitle(b.subtitle(today, &totals).into());
         ui.set_month_note(b.data.month_note(b.month).into());
     }
-    ui.set_plan_this_year(format!("Plan all of {} (empty months only)", b.month.year).into());
-    ui.set_plan_next_year(format!("Plan all of {} (empty months only)", b.month.year + 1).into());
+    ui.set_plan_this_year(format!("Plan all of {} (only what has no plan)", b.month.year).into());
+    ui.set_plan_next_year(format!("Plan all of {} (only what has no plan)", b.month.year + 1).into());
     // Closing the panel happens in the UI alone, so only refresh it while it is open.
     if ui.get_detail_open() {
         push_detail(app, st, false);
@@ -1203,8 +1201,11 @@ fn push_detail(app: &AppWindow, st: &AppState, reset_note: bool) {
             ui.set_detail_plannable(id != UNCATEGORISED);
             ui.set_detail_title(leaf.into());
             ui.set_detail_subtitle(if group.is_empty() { b.month.label() } else { format!("{group} · {}", b.month.label()) }.into());
-            ui.set_detail_summary(b.line_summary(&l).into());
-            ui.set_detail_plan(crate::budget::plan_text(&l).into());
+            ui.set_detail_summary(b.line_summary(&l, today).into());
+            ui.set_detail_yearly(l.yearly);
+            ui.set_detail_year(b.month.year);
+            let plan = if l.yearly { crate::budget::plan_text(&ledgerly_core::Line { plan: b.data.year_plan(b.month.year, id), ..l.clone() }) } else { crate::budget::plan_text(&l) };
+            ui.set_detail_plan(plan.into());
             ui.set_detail_kind(crate::budget::kind_index(l.kind));
             ui.set_detail_rollover(l.rollover);
             if reset_note {
@@ -1255,7 +1256,7 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let n = n.max(2) as usize;
         if st.budget.fit != n {
             st.budget.fit = n;
-            if st.budget.months_view || st.budget.years_view {
+            if !st.budget.year_view {
                 push_budget(&app, &st);
             }
         }
@@ -1266,7 +1267,7 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let Some(app) = weak.upgrade() else { return };
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
-        let Some(&Period::Month(month)) = st.budget.shown_periods().get(block.max(0) as usize) else { return };
+        let Some(&month) = st.budget.shown_months().get(block.max(0) as usize) else { return };
         let id = i64::from(id);
         let kind = st.budget.data.categories.iter().find(|c| c.id == id).map_or(Kind::Expense, |c| c.kind);
         let result = crate::budget::parse_plan(kind, &text).and_then(|cents| st.db.set_plan(month, id, cents)).map(|_| String::new());
@@ -1412,7 +1413,54 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let id = i64::from(id);
         let kind = st.budget.data.categories.iter().find(|c| c.id == id).map_or(Kind::Expense, |c| c.kind);
         let month = st.budget.month;
-        let result = crate::budget::parse_plan(kind, &text).and_then(|cents| st.db.set_plan(month, id, cents)).map(|_| String::new());
+        let yearly = st.budget.data.is_yearly(id);
+        let result = crate::budget::parse_plan(kind, &text)
+            .and_then(|cents| if yearly { st.db.set_year_plan(month.year, id, cents) } else { st.db.set_plan(month, id, cents) })
+            .map(|_| String::new());
+        after_budget_change(&app, st, result);
+    });
+
+    // The year block: a yearly category's amount, or a monthly one's spread over its months.
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_year_plan_edited(move |id, text| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let id = i64::from(id);
+        let kind = st.budget.data.categories.iter().find(|c| c.id == id).map_or(Kind::Expense, |c| c.kind);
+        let year = st.budget.month.year;
+        let yearly = st.budget.data.is_yearly(id);
+        let result = crate::budget::parse_plan(kind, &text).and_then(|cents| {
+            if yearly {
+                st.db.set_year_plan(year, id, cents).map(|_| String::new())
+            } else {
+                let each = ledgerly_core::spread_year(cents);
+                st.db.set_year_spread(year, id, cents).map(|_| {
+                    if cents == 0 {
+                        format!("Cleared the plans of {year}.")
+                    } else {
+                        format!("Spread over {year}: {} a month.", crate::budget::amount(each[0]))
+                    }
+                })
+            }
+        });
+        after_budget_change(&app, st, result);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_set_yearly(move |on| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let Some(Detail::Category(id)) = st.budget.detail else { return };
+        let year = st.budget.month.year;
+        let result = st.db.set_yearly(id, on).map(|_| {
+            if on {
+                format!("Budgeted for the year as a whole: set its {year} amount in the year column; its months show what was spent.")
+            } else {
+                "Budgeted month by month again; its earlier monthly plans are back.".into()
+            }
+        });
         after_budget_change(&app, st, result);
     });
 
@@ -1502,13 +1550,19 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         let year = st.budget.month.year + which;
         let plans = st.budget.data.plan_year(year, Month::today());
+        let amounts = st.budget.data.plan_year_amounts(year);
         let categories = plans.iter().map(|(_, id, _)| *id).collect::<std::collections::HashSet<_>>().len();
-        let result = st.db.set_plans(&plans).map(|_| {
-            if plans.is_empty() {
+        let result = st.db.set_plans(&plans).and_then(|_| st.db.set_year_plans(year, &amounts)).map(|_| {
+            let yearly = match amounts.len() {
+                0 => String::new(),
+                1 => format!(" 1 yearly category from {}.", year - 1),
+                n => format!(" {n} yearly categories from {}.", year - 1),
+            };
+            if plans.is_empty() && amounts.is_empty() {
                 format!("{year} already has a plan wherever there is something to go on.")
             } else {
                 format!(
-                    "Planned {year}: {} amounts in {categories} categories, from bills and your most recent plan. Months that had a plan were left alone.",
+                    "Planned {year}: {} monthly amounts in {categories} categories, from bills and your most recent plan.{yearly} What had a plan was left alone.",
                     plans.len()
                 )
             }
@@ -1525,7 +1579,7 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let mut st = s.borrow_mut();
         // The year grid runs December to January, left to right.
         st.budget.month = Month::new(st.budget.month.year, (12 - index).clamp(1, 12) as u32);
-        st.budget.set_view(0);
+        st.budget.set_view(2);
         st.budget.detail = Some(Detail::Category(i64::from(id)));
         app.global::<BudgetUi>().set_message("".into());
         push_budget(&app, &st);

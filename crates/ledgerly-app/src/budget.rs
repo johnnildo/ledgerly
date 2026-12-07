@@ -3,13 +3,10 @@
 //! "left" is signed, so over budget reads as −.
 
 use crate::categories::{UNGROUPED, split_name};
-use crate::{BudgetRow, DetailLine, MonthCell, Stat, Suggestion, YearCell, YearRow};
-use ledgerly_core::{BudgetData, Fill, Kind, Line, Month, Totals, Tx, UNCATEGORISED, money::format_cents, parent_of};
+use crate::{BudgetRow, DetailLine, MonthCell, Suggestion, YearBlock, YearCell, YearRow};
+use ledgerly_core::{BudgetData, Fill, Kind, Line, Month, Totals, Tx, UNCATEGORISED, YearFigures, money::format_cents, parent_of};
 use slint::{ModelRc, VecModel};
 use std::cell::RefCell;
-
-/// How an amount is written: whole dollars, or with cents.
-type Fmt = fn(i64) -> String;
 
 /// What the side panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +19,8 @@ pub struct Budget {
     pub data: BudgetData,
     /// The picked month (the highlighted one in the Months view).
     pub month: Month,
+    /// The twelve months of the picked month's year as a grid; otherwise months side by side.
     pub year_view: bool,
-    /// Several months side by side.
-    pub months_view: bool,
-    /// Several years side by side.
-    pub years_view: bool,
     /// How many month blocks fit the window.
     pub fit: usize,
     /// The newest block on screen, kept when a block is clicked so the blocks stay put; None
@@ -37,26 +31,6 @@ pub struct Budget {
     pub renaming: Option<String>,
     /// The rows on screen, to work out where a dragged row lands.
     pub rows: RefCell<Vec<BudgetRow>>,
-}
-
-/// One block of the Months or Years view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Period {
-    Month(Month),
-    Year(i32),
-}
-
-impl Period {
-    pub fn months(self) -> Vec<Month> {
-        match self {
-            Period::Month(m) => vec![m],
-            Period::Year(y) => (1..=12).map(|i| Month::new(y, i)).collect(),
-        }
-    }
-
-    fn last(self) -> Month {
-        *self.months().last().expect("a period has months")
-    }
 }
 
 /// Where a dragged row goes.
@@ -82,6 +56,12 @@ pub fn whole(cents: i64) -> String {
     let body = format_cents(dollars * 100);
     let body = body.trim_end_matches(".00");
     if cents < 0 && dollars > 0 { format!("−${body}") } else { format!("${body}") }
+}
+
+/// Whole dollars with a sign either way: "+$173", "−$80", "$0".
+fn whole_signed(cents: i64) -> String {
+    let w = whole(cents);
+    if w == "$0" || w.starts_with('−') { w } else { format!("+{w}") }
 }
 
 /// The amount as the page shows it: income as received, spending as spent.
@@ -162,9 +142,9 @@ impl Budget {
             data: BudgetData::default(),
             month: today,
             year_view: false,
-            months_view: true,
-            years_view: false,
-            fit: 3,
+            // The page's own starting value: it reports the fit only when it changes, and its
+            // first report can come before the handler is set.
+            fit: 2,
             first: None,
             detail: None,
             renaming: None,
@@ -172,60 +152,36 @@ impl Budget {
         }
     }
 
-    /// 0 one month, 1 year grid, 2 months side by side, 3 years side by side (BudgetUi.view).
+    /// 1 year grid, 2 months side by side (BudgetUi.view).
     pub fn view_index(&self) -> i32 {
-        if self.year_view {
-            1
-        } else if self.months_view {
-            2
-        } else if self.years_view {
-            3
-        } else {
-            0
-        }
+        if self.year_view { 1 } else { 2 }
     }
 
     pub fn set_view(&mut self, view: i32) {
         self.first = None;
         self.year_view = view == 1;
-        self.months_view = view == 2;
-        self.years_view = view == 3;
     }
 
-    /// True for the views that move a year at a time.
+    /// True for the view that moves a year at a time.
     pub fn by_year(&self) -> bool {
-        self.year_view || self.years_view
+        self.year_view
     }
 
-    /// The blocks on screen, newest on the left: in the Months view the month after the picked
-    /// one (the next to plan), the picked one, then older ones; the same with years. After a
-    /// block is clicked they stay where they were, as long as the picked one is among them.
-    pub fn shown_periods(&self) -> Vec<Period> {
+    /// The month blocks on screen, newest on the left: the month after the picked one (the next
+    /// to plan), the picked one, then older ones. After a block is clicked they stay where they
+    /// were, as long as the picked one is among them.
+    pub fn shown_months(&self) -> Vec<Month> {
         let n = self.fit.max(2) as i32;
-        if self.months_view {
-            let first = self.first.filter(|f| self.month <= *f && self.month >= f.add(1 - n)).unwrap_or(self.month.add(1));
-            (0..n).map(|i| Period::Month(first.add(-i))).collect()
-        } else if self.years_view {
-            let year = self.month.year;
-            let first = self.first.map(|f| f.year).filter(|f| year <= *f && year > *f - n).unwrap_or(year + 1);
-            (0..n).map(|i| Period::Year(first - i)).collect()
-        } else {
-            vec![Period::Month(self.month)]
-        }
+        let first = self.first.filter(|f| self.month <= *f && self.month >= f.add(1 - n)).unwrap_or(self.month.add(1));
+        (0..n).map(|i| first.add(-i)).collect()
     }
 
-    /// Picks the `k`th block of the Months or Years view, leaving the blocks where they are.
+    /// Picks the `k`th block of the Months view, leaving the blocks where they are.
     pub fn pick_block(&mut self, k: usize) {
-        let shown = self.shown_periods();
-        let (Some(newest), Some(picked)) = (shown.first(), shown.get(k)) else { return };
-        self.first = Some(match newest {
-            Period::Month(m) => *m,
-            Period::Year(y) => Month::new(*y, 1),
-        });
-        self.month = match picked {
-            Period::Month(m) => *m,
-            Period::Year(y) => Month::new(*y, self.month.month),
-        };
+        let shown = self.shown_months();
+        let (Some(&newest), Some(&picked)) = (shown.first(), shown.get(k)) else { return };
+        self.first = Some(newest);
+        self.month = picked;
     }
 
     /// Moves the picked month by `by` months; blocks kept in place by a click move with it.
@@ -234,44 +190,46 @@ impl Budget {
         self.first = self.first.map(|f| f.add(by));
     }
 
-    /// Which block of the Months or Years view is the picked one.
+    /// Which block of the Months view is the picked one.
     pub fn picked_block(&self) -> i32 {
-        self.shown_periods().iter().position(|p| self.is_current(*p)).map_or(-1, |i| i as i32)
-    }
-
-    fn is_current(&self, p: Period) -> bool {
-        match p {
-            Period::Month(m) => m == self.month,
-            Period::Year(y) => y == self.month.year,
-        }
-    }
-
-    /// True when some category has a plan in the period.
-    fn period_planned(&self, p: Period) -> bool {
-        p.months().iter().any(|&m| !self.unplanned_month(m))
-    }
-
-    /// A category's figures for a period. For a year: actual for the year so far, and as its
-    /// plan the months' plans, where a month that is over and had no plan counts what was spent.
-    fn period_line(&self, id: i64, p: Period, today: Month) -> Line {
-        match p {
-            Period::Month(m) => self.data.line(id, m),
-            Period::Year(y) => {
-                let base = self.data.line(id, Month::new(y, 1));
-                let (mut plan, mut actual) = (0, 0);
-                for m in p.months() {
-                    let a = self.data.actual(m, id);
-                    actual += a;
-                    plan += if m < today && self.unplanned_month(m) { a } else { self.data.plan(m, id) };
-                }
-                Line { plan, actual, carry: 0, note: String::new(), bills: 0, ..base }
-            }
-        }
+        self.shown_months().iter().position(|m| *m == self.month).map_or(-1, |i| i as i32)
     }
 
     /// True when not one category has a plan in the month.
     fn unplanned_month(&self, m: Month) -> bool {
-        !self.data.plans.keys().any(|(pm, _)| *pm == m)
+        !self.data.month_planned(m)
+    }
+
+    /// The year block of one line: its year's budget (typed in for a category), spent so far,
+    /// forecast, and how the forecast compares with the budget. `net` shows signed amounts.
+    fn year_block(kind: Kind, f: YearFigures, editable: bool, yearly: bool, net: bool) -> YearBlock {
+        let show = |c: i64| if net { whole(c) } else { whole(shown(kind, c)) };
+        let empty = f.plan == 0 && f.actual == 0 && f.forecast == 0;
+        let b = f.balance();
+        YearBlock {
+            budget: if f.plan == 0 { "".into() } else { show(f.plan).into() },
+            spent: if f.actual == 0 { "—".into() } else { show(f.actual).into() },
+            forecast: if empty { "".into() } else { show(f.forecast).into() },
+            diff: if empty { "".into() } else { whole_signed(b).into() },
+            // Within a dollar counts as on budget.
+            diff_state: if b >= 100 { 1 } else if b <= -100 { 2 } else { 0 },
+            editable,
+            yearly,
+        }
+    }
+
+    /// A line's year figures, for the year of the picked month.
+    fn year_of(&self, id: i64, today: Month) -> YearFigures {
+        self.data.year_figures(id, self.month.year, today)
+    }
+
+    fn sum_years(figures: impl Iterator<Item = YearFigures>) -> YearFigures {
+        figures.fold(YearFigures::default(), |a, f| YearFigures { plan: a.plan + f.plan, actual: a.actual + f.actual, forecast: a.forecast + f.forecast })
+    }
+
+    /// "2026": the year the year block shows.
+    pub fn year_head(&self) -> String {
+        self.month.year.to_string()
     }
 
     fn left_state(kind: Kind, balance: i64, m: Month, today: Month, show: bool) -> i32 {
@@ -290,11 +248,11 @@ impl Budget {
         let (plan, actual) = (shown(l.kind, l.plan), shown(l.kind, l.actual));
         let balance = l.balance();
         let expense = l.kind.is_expense();
-        let available = plan + if expense { l.carry } else { 0 };
-        let progress = if available > 0 { actual as f32 / available as f32 } else if actual > 0 { 1.0 } else { 0.0 };
-        let has_figures = l.plan != 0 || l.carry != 0 || l.actual != 0;
+        // A yearly category is judged on its year: its months have no plan and nothing left.
+        let has_figures = !l.yearly && (l.plan != 0 || l.carry != 0 || l.actual != 0);
         let over_by = -balance;
         let ask_why = expense
+            && !l.yearly
             && planned_month
             && m <= today
             && l.note.is_empty()
@@ -312,8 +270,8 @@ impl Budget {
             actual: if l.actual == 0 { "—".into() } else { signed(actual).into() },
             left: if planned_month && has_figures { signed(balance).into() } else { "".into() },
             left_state: Self::left_state(l.kind, balance, m, today, planned_month && has_figures),
-            progress,
             rollover: l.rollover,
+            yearly: l.yearly,
             carry: if l.rollover && l.carry != 0 { format!("carried {}", signed(l.carry)).into() } else { "".into() },
             note: l.note.as_str().into(),
             ask_why,
@@ -323,37 +281,30 @@ impl Budget {
         }
     }
 
-    fn cells(&self, id: i64, periods: &[Period], today: Month) -> ModelRc<MonthCell> {
-        let cells: Vec<MonthCell> = periods
+    fn cells(&self, id: i64, months: &[Month], today: Month) -> ModelRc<MonthCell> {
+        let cells: Vec<MonthCell> = months
             .iter()
-            .map(|&p| {
-                let l = self.period_line(id, p, today);
-                let r = self.row(&l, p.last(), today, self.period_planned(p));
-                let (plan, actual, left) = if matches!(p, Period::Year(_)) {
-                    // A year's totals in whole dollars, so they fit the column.
-                    (
-                        if l.plan == 0 { "".into() } else { whole(shown(l.kind, l.plan)).into() },
-                        if l.actual == 0 { "—".into() } else { whole(shown(l.kind, l.actual)).into() },
-                        if r.left.is_empty() { "".into() } else { whole(l.balance()).into() },
-                    )
-                } else {
-                    (r.plan, r.actual, r.left)
-                };
-                MonthCell { plan, actual, left, left_state: r.left_state, current: self.is_current(p) }
+            .map(|&m| {
+                let l = self.data.line(id, m);
+                let r = self.row(&l, m, today, !self.unplanned_month(m));
+                MonthCell { plan: r.plan, actual: r.actual, left: r.left, left_state: r.left_state, current: m == self.month, yearly: l.yearly }
             })
             .collect();
         ModelRc::new(VecModel::from(cells))
     }
 
-    /// The rows of the Month and Months views: group headers with their totals, categories,
-    /// empty groups, and the field for a new category. Also the totals of the picked month.
+    /// The rows of the Months view: the year's net, then money in and money out, each with
+    /// group headers and their totals, categories, empty groups. Also the totals of the picked
+    /// month. Every row carries its year block (the picked month's year).
     pub fn month_rows(&self, today: Month) -> (Vec<BudgetRow>, Totals) {
-        let periods = self.shown_periods();
-        let from = periods.iter().flat_map(|p| p.months()).min().expect("at least one month");
-        let to = periods.iter().flat_map(|p| p.months()).max().expect("at least one month");
-        let ids = self.data.visible(from, to);
-        let blocks = self.months_view || self.years_view;
+        let blocks = self.shown_months();
+        let from = *blocks.iter().min().expect("at least one month");
+        let to = *blocks.iter().max().expect("at least one month");
+        let year = self.month.year;
+        // The year block needs every category with something in the year, too.
+        let ids = self.data.visible(from.min(Month::new(year, 1)), to.max(Month::new(year, 12)));
         let lines: Vec<Line> = ids.iter().map(|&id| self.data.line(id, self.month)).collect();
+        let years: Vec<YearFigures> = lines.iter().map(|l| self.year_of(l.category_id, today)).collect();
         let mut totals = Totals::default();
         lines.iter().for_each(|l| totals.add(l));
         let ordering = &self.data.ordering;
@@ -398,35 +349,78 @@ impl Budget {
         segments.sort_by(|a, b| a.place.cmp(&b.place));
 
         let planned_month = !self.unplanned_month(self.month);
-        // A header's sums over some lines, for one period: planned, actual, left and its state.
-        let header = |members: &[usize], kind: Kind, p: Period| -> (String, String, String, i32) {
-            let (plan, actual, balance) = members.iter().fold((0, 0, 0), |(pl, a, b), &i| {
-                let l = self.period_line(lines[i].category_id, p, today);
-                (pl + shown(kind, l.plan), a + shown(kind, l.actual), b + l.balance())
-            });
-            let show = self.period_planned(p) && !members.is_empty();
-            let (money, signed_money): (Fmt, Fmt) =
-                if matches!(p, Period::Year(_)) { (whole, whole) } else { (amount, signed) };
-            (
-                if plan == 0 { String::new() } else { money(plan) },
-                if members.is_empty() || actual == 0 { String::new() } else { signed_money(actual) },
-                if show { signed_money(balance) } else { String::new() },
-                Self::left_state(kind, balance, p.last(), today, show),
-            )
+        // Some lines' sums for one month, signed like transactions: planned, actual, and left
+        // (yearly categories have no monthly plan, so they leave "left" alone).
+        let sums = |members: &[usize], p: Month| -> (i64, i64, i64) {
+            members.iter().fold((0, 0, 0), |(pl, a, b), &i| {
+                let l = self.data.line(lines[i].category_id, p);
+                (pl + l.plan, a + l.actual, b + if l.yearly { 0 } else { l.balance() })
+            })
         };
-        let header_cells = |members: &[usize], kind: Kind| -> Vec<MonthCell> {
-            if !blocks {
-                return Vec::new();
+        // A header's cell for one month: planned, actual, left and its state, as shown.
+        let header = |members: &[usize], kind: Kind, p: Month| -> MonthCell {
+            let (plan, actual, balance) = sums(members, p);
+            let show = !self.unplanned_month(p) && !members.is_empty();
+            let (plan, actual) = (shown(kind, plan), shown(kind, actual));
+            MonthCell {
+                plan: if plan == 0 { "".into() } else { amount(plan).into() },
+                actual: if members.is_empty() || actual == 0 { "".into() } else { signed(actual).into() },
+                left: if show { signed(balance).into() } else { "".into() },
+                left_state: Self::left_state(kind, balance, p, today, show),
+                current: p == self.month,
+                yearly: false,
             }
-            periods
-                .iter()
-                .map(|&p| {
-                    let (plan, actual, left, left_state) = header(members, kind, p);
-                    MonthCell { plan: plan.into(), actual: actual.into(), left: left.into(), left_state, current: self.is_current(p) }
-                })
-                .collect()
         };
-        let mut rows = Vec::new();
+        let header_cells = |members: &[usize], kind: Kind| -> ModelRc<MonthCell> {
+            ModelRc::new(VecModel::from(blocks.iter().map(|&p| header(members, kind, p)).collect::<Vec<_>>()))
+        };
+        let year_sum = |members: &[usize]| Self::sum_years(members.iter().map(|&i| years[i]));
+        let header_row = |members: &[usize], kind: Kind| -> BudgetRow {
+            let c = header(members, kind, self.month);
+            BudgetRow {
+                is_group: true,
+                id: -1,
+                plan: c.plan,
+                actual: c.actual,
+                left: c.left,
+                left_state: c.left_state,
+                months: header_cells(members, kind),
+                year: Self::year_block(kind, year_sum(members), false, false, false),
+                ..BudgetRow::default()
+            }
+        };
+
+        // The net: money in less money out, for each month and the year.
+        let ins: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].kind == Kind::Income).collect();
+        let outs: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].kind != Kind::Income).collect();
+        let net_cell = |p: Month| -> MonthCell {
+            let ((pi, ai, bi), (po, ao, bo)) = (sums(&ins, p), sums(&outs, p));
+            let (plan, actual, balance) = (pi + po, ai + ao, bi + bo);
+            let show = !self.unplanned_month(p);
+            MonthCell {
+                plan: if plan == 0 { "".into() } else { signed(plan).into() },
+                actual: if actual == 0 { "".into() } else { signed(actual).into() },
+                left: if show { signed(balance).into() } else { "".into() },
+                left_state: Self::left_state(Kind::Expense, balance, p, today, show),
+                current: p == self.month,
+                yearly: false,
+            }
+        };
+        let c = net_cell(self.month);
+        let mut rows = vec![BudgetRow {
+            is_group: true,
+            section: 3,
+            id: -1,
+            name: "Net".into(),
+            plan: c.plan,
+            actual: c.actual,
+            left: c.left,
+            left_state: c.left_state,
+            months: ModelRc::new(VecModel::from(blocks.iter().map(|&p| net_cell(p)).collect::<Vec<_>>())),
+            year: Self::year_block(Kind::Expense, Self::sum_years(years.iter().copied()), false, false, true),
+            ..BudgetRow::default()
+        }];
+
         // Money in, then money out, each under a header with its totals.
         let mut section_shown = [false, false];
         for s in &segments {
@@ -434,48 +428,31 @@ impl Budget {
             let section = usize::from(kind != Kind::Income);
             if !section_shown[section] {
                 section_shown[section] = true;
-                let members: Vec<usize> = (0..lines.len()).filter(|&i| usize::from(lines[i].kind != Kind::Income) == section).collect();
-                let (plan, actual, left, left_state) = header(&members, kind, Period::Month(self.month));
+                let members = if section == 0 { &ins } else { &outs };
                 rows.push(BudgetRow {
-                    is_group: true,
                     section: section as i32 + 1,
-                    id: -1,
                     name: if section == 0 { "Money in".into() } else { "Money out".into() },
-                    plan: plan.into(),
-                    actual: actual.into(),
-                    left: left.into(),
-                    left_state,
-                    months: ModelRc::new(VecModel::from(header_cells(&members, kind))),
-                    ..BudgetRow::default()
+                    ..header_row(members, kind)
                 });
             }
             // "Income" holding only "Income" needs no header of its own.
             let redundant = s.members.len() == 1 && leaf(&lines[s.members[0]]) == s.title;
             if !redundant {
-                let (plan, actual, left, left_state) = header(&s.members, kind, Period::Month(self.month));
-                let cells = header_cells(&s.members, kind);
                 let movable = s.place.0 == 1;
                 rows.push(BudgetRow {
-                    is_group: true,
-                    id: -1,
                     name: s.title.as_str().into(),
                     group: s.key.as_str().into(),
-                    plan: plan.into(),
-                    actual: actual.into(),
-                    left: left.into(),
-                    left_state,
                     draggable: movable,
                     renaming: movable && self.renaming.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(&s.key)),
                     removable: movable && s.members.is_empty(),
-                    months: ModelRc::new(VecModel::from(cells)),
-                    ..BudgetRow::default()
+                    ..header_row(&s.members, kind)
                 });
             }
             for &i in &s.members {
-                let mut r = self.row(&lines[i], self.month, today, planned_month);
-                if blocks {
-                    r.months = self.cells(lines[i].category_id, &periods, today);
-                }
+                let l = &lines[i];
+                let mut r = self.row(l, self.month, today, planned_month);
+                r.months = self.cells(l.category_id, &blocks, today);
+                r.year = Self::year_block(l.kind, years[i], l.category_id != UNCATEGORISED, l.yearly, false);
                 rows.push(r);
             }
         }
@@ -551,21 +528,12 @@ impl Budget {
         if self.by_year() { self.month.year.to_string() } else { self.month.label() }
     }
 
-    /// "Oct 2026" or "2026" over each block of the Months and Years views.
+    /// "Oct 2026" over each block of the Months view.
     pub fn month_heads(&self) -> Vec<slint::SharedString> {
-        self.shown_periods()
-            .iter()
-            .map(|p| match p {
-                Period::Month(m) => m.first_day().format("%b %Y").to_string().into(),
-                Period::Year(y) => y.to_string().into(),
-            })
-            .collect()
+        self.shown_months().iter().map(|m| m.first_day().format("%b %Y").to_string().into()).collect()
     }
 
     pub fn subtitle(&self, today: Month, totals: &Totals) -> String {
-        if self.years_view {
-            return "Whole years, newest on the left. A month that is over and had no plan counts what was spent as its plan.".into();
-        }
         if self.year_view {
             let y = self.month.year;
             return if y < today.year {
@@ -591,73 +559,6 @@ impl Budget {
         format!("{when} · {planned} of {plannable} categories planned{unplanned}")
     }
 
-    pub fn month_stats(&self, t: &Totals, today: Month) -> Vec<Stat> {
-        let (_, _, forecast) = self.data.year_totals(self.month.year, today);
-        let spent = -t.expense_actual;
-        let spend_plan = -t.expense_plan;
-        let spent_note = if spend_plan == 0 {
-            "nothing planned".to_string()
-        } else if spent > spend_plan {
-            format!("of {} planned · {} over", amount(spend_plan), amount(spent - spend_plan))
-        } else {
-            format!("of {} planned · {} left", amount(spend_plan), amount(spend_plan - spent))
-        };
-        let net = t.net_actual();
-        let fnet = forecast.net_plan();
-        vec![
-            Stat {
-                label: "INCOME".into(),
-                value: amount(t.income_actual).into(),
-                note: if t.income_plan == 0 { "nothing planned".into() } else { format!("of {} planned", amount(t.income_plan)).into() },
-                tone: 1,
-            },
-            Stat { label: "SPENT".into(), value: amount(spent).into(), note: spent_note.into(), tone: if spend_plan != 0 && spent > spend_plan { 2 } else { 0 } },
-            Stat {
-                label: "NET".into(),
-                value: signed(net).into(),
-                note: format!("plan {}", signed(t.net_plan())).into(),
-                tone: if net >= 0 { 1 } else { 2 },
-            },
-            Stat {
-                label: format!("{} FORECAST", self.month.year).into(),
-                value: signed(fnet).into(),
-                note: "net: actual to date + plan for the rest".into(),
-                tone: if fnet >= 0 { 1 } else { 2 },
-            },
-        ]
-    }
-
-    pub fn year_stats(&self, today: Month) -> Vec<Stat> {
-        let (plan, actual, forecast) = self.data.year_totals(self.month.year, today);
-        let y = self.month.year;
-        vec![
-            Stat {
-                label: format!("{y} PLAN").into(),
-                value: signed(plan.net_plan()).into(),
-                note: "net; months without a plan count what was spent".into(),
-                tone: if plan.net_plan() >= 0 { 1 } else { 2 },
-            },
-            Stat {
-                label: "ACTUAL TO DATE".into(),
-                value: signed(actual.net_plan()).into(),
-                note: format!("income {} · spending {}", amount(actual.income_plan), amount(actual.expense_plan)).into(),
-                tone: if actual.net_plan() >= 0 { 1 } else { 2 },
-            },
-            Stat {
-                label: "FORECAST".into(),
-                value: signed(forecast.net_plan()).into(),
-                note: "actual to date + plan for the rest".into(),
-                tone: if forecast.net_plan() >= 0 { 1 } else { 2 },
-            },
-            Stat {
-                label: "SPENDING FORECAST".into(),
-                value: amount(forecast.expense_plan).into(),
-                note: format!("{} against the plan", signed(forecast.expense_plan - plan.expense_plan)).into(),
-                tone: if forecast.expense_plan < plan.expense_plan { 2 } else { 1 },
-            },
-        ]
-    }
-
     fn cell(&self, id: i64, kind: Kind, m: Month, today: Month) -> YearCell {
         let (plan, actual) = (self.data.plan(m, id), self.data.actual(m, id));
         let note = self.data.notes.contains_key(&(m, id)) && id != UNCATEGORISED;
@@ -681,13 +582,14 @@ impl Budget {
         let months: Vec<Month> = (1..=12).rev().map(|i| Month::new(y, i)).collect();
         let ids = self.data.visible(months[11], months[0]);
         let lines: Vec<Line> = ids.iter().map(|&id| self.data.line(id, months[11])).collect();
-        let to_date = |m: &Month| *m <= today;
+        let years: Vec<YearFigures> = lines.iter().map(|l| self.data.year_figures(l.category_id, y, today)).collect();
 
         // Totals per month: actual up to now, plan after.
         let sum = |pick: &dyn Fn(&Line) -> bool, m: Month| -> i64 {
             lines.iter().filter(|l| pick(l)).map(|l| if m > today { self.data.plan(m, l.category_id) } else { self.data.actual(m, l.category_id) }).sum()
         };
-        let total_row = |name: &str, pick: &dyn Fn(&Line) -> bool, sign: i64| {
+        let total_row = |name: &str, pick: &dyn Fn(&Line) -> bool, kind: Kind, net: bool| {
+            let sign = if kind == Kind::Income || net { 1 } else { -1 };
             let cells: Vec<YearCell> = months
                 .iter()
                 .map(|&m| {
@@ -695,22 +597,19 @@ impl Budget {
                     YearCell { text: if v == 0 { "".into() } else { whole(v).into() }, state: if m > today { 3 } else { 0 }, note: false }
                 })
                 .collect();
-            let actual: i64 = months.iter().filter(|m| to_date(m)).map(|&m| sign * sum(pick, m)).sum();
-            let forecast: i64 = months.iter().map(|&m| sign * sum(pick, m)).sum();
+            let figures = Self::sum_years(lines.iter().zip(&years).filter(|(l, _)| pick(l)).map(|(_, f)| *f));
             YearRow {
                 kind: 2,
                 id: -1,
                 name: name.into(),
                 cells: std::rc::Rc::new(slint::VecModel::from(cells)).into(),
-                total: whole(actual).into(),
-                sub: format!("forecast {}", whole(forecast)).into(),
-                over: false,
+                year: Self::year_block(kind, figures, false, false, net),
             }
         };
         let mut rows = vec![
-            total_row("Money in", &|l: &Line| l.kind == Kind::Income, 1),
-            total_row("Money out", &|l: &Line| l.kind.is_expense(), -1),
-            total_row("Net", &|l: &Line| l.kind != Kind::Off, 1),
+            total_row("Net", &|l: &Line| l.kind != Kind::Off, Kind::Expense, true),
+            total_row("Money in", &|l: &Line| l.kind == Kind::Income, Kind::Income, false),
+            total_row("Money out", &|l: &Line| l.kind.is_expense(), Kind::Expense, false),
         ];
 
         let mut i = 0;
@@ -733,31 +632,24 @@ impl Budget {
                 .iter()
                 .map(|&m| YearCell { text: match gsum(m) { 0 => "".into(), v => whole(v).into() }, state: if m > today { 3 } else { 0 }, note: false })
                 .collect();
-            let group_actual: i64 = months.iter().filter(|m| to_date(m)).map(|&m| gsum(m)).sum();
             if !(members.len() == 1 && leaf(&lines[i]) == group) {
                 rows.push(YearRow {
                     kind: 1,
                     id: -1,
                     name: group.as_str().into(),
                     cells: std::rc::Rc::new(slint::VecModel::from(cells)).into(),
-                    total: whole(group_actual).into(),
-                    ..YearRow::default()
+                    year: Self::year_block(kind, Self::sum_years(years[i..j].iter().copied()), false, false, false),
                 });
             }
-            for l in &lines[i..j] {
+            for (k, l) in lines[i..j].iter().enumerate() {
                 let id = l.category_id;
                 let cells: Vec<YearCell> = months.iter().map(|&m| self.cell(id, l.kind, m, today)).collect();
-                let actual: i64 = months.iter().filter(|m| to_date(m)).map(|&m| shown(l.kind, self.data.actual(m, id))).sum();
-                let plan_to_date: i64 = months.iter().filter(|m| to_date(m)).map(|&m| shown(l.kind, self.data.plan(m, id))).sum();
-                let plan: i64 = months.iter().map(|&m| shown(l.kind, self.data.plan(m, id))).sum();
                 rows.push(YearRow {
                     kind: 0,
                     id: id as i32,
                     name: leaf(l).into(),
                     cells: std::rc::Rc::new(slint::VecModel::from(cells)).into(),
-                    total: whole(actual).into(),
-                    sub: if plan == 0 { "".into() } else { format!("plan {}", whole(plan)).into() },
-                    over: l.kind.is_expense() && plan_to_date != 0 && actual - plan_to_date > 100,
+                    year: Self::year_block(l.kind, years[i + k], id != UNCATEGORISED, l.yearly, false),
                 });
             }
             i = j;
@@ -769,9 +661,18 @@ impl Budget {
         (1..=12).rev().map(|i| Month::new(2000, i).short().to_uppercase().into()).collect()
     }
 
-    /// Suggested plans for one category, as (label, amount as typed).
+    /// Suggested plans for one category, as (label, amount as typed). For a yearly category:
+    /// last year's amount and what was spent last year.
     pub fn suggestions(&self, id: i64, today: Month) -> Vec<Suggestion> {
         let kind = self.data.categories.iter().find(|c| c.id == id).map_or(Kind::Expense, |c| c.kind);
+        if self.data.is_yearly(id) {
+            let last = self.month.year - 1;
+            return [(format!("{last}'s budget"), self.data.year_plan(last, id)), (format!("Spent in {last}"), self.data.year_actual(last, id))]
+                .into_iter()
+                .filter(|(_, v)| *v != 0)
+                .map(|(label, v)| Suggestion { label: label.into(), value: signed(shown(kind, v)).replace('−', "-").into() })
+                .collect();
+        }
         let year_ago = self.month.add(-12);
         [
             (Fill::LastMonth, format!("{}'s plan", self.month.add(-1).first_day().format("%B"))),
@@ -789,7 +690,25 @@ impl Budget {
     }
 
     /// The side panel's summary for a category line.
-    pub fn line_summary(&self, l: &Line) -> String {
+    pub fn line_summary(&self, l: &Line, today: Month) -> String {
+        if l.yearly {
+            let y = self.month.year;
+            let f = self.data.year_figures(l.category_id, y, today);
+            let verb = if l.kind == Kind::Income { "Received" } else { "Spent" };
+            let month = if l.actual == 0 { String::new() } else { format!(" {verb} {} in {}.", signed(shown(l.kind, l.actual)), self.month.first_day().format("%B")) };
+            if f.plan == 0 && y >= today.year {
+                return format!("Budgeted for the year as a whole; nothing set for {y} yet.{month}");
+            }
+            let b = f.balance();
+            let how = match (l.kind == Kind::Income, b >= 0) {
+                (true, true) => "more than budgeted",
+                (true, false) => "short",
+                (false, true) => "under",
+                (false, false) => "over",
+            };
+            let tail = format!("forecast {} · {} {how}", amount(shown(l.kind, f.forecast)), amount(b));
+            return format!("{verb} {} of {} for {y} · {tail}.{month}", signed(shown(l.kind, f.actual)), amount(shown(l.kind, f.plan)));
+        }
         let (plan, actual) = (shown(l.kind, l.plan), shown(l.kind, l.actual));
         let verb = if l.kind == Kind::Income { "Received" } else { "Spent" };
         let mut s = if l.plan == 0 {
@@ -845,12 +764,13 @@ impl Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model;
 
     #[test]
     fn clicking_a_block_picks_it_and_leaves_the_blocks_in_place() {
         let mut b = Budget::new(Month::new(2026, 12));
         b.fit = 4;
-        let months = |b: &Budget| b.shown_periods().into_iter().map(|p| match p { Period::Month(m) => m.month, Period::Year(y) => y as u32 }).collect::<Vec<_>>();
+        let months = |b: &Budget| b.shown_months().into_iter().map(|m| m.month).collect::<Vec<_>>();
         assert_eq!((months(&b), b.picked_block()), (vec![1, 12, 11, 10], 1));
         b.pick_block(3);
         assert_eq!((b.month, months(&b), b.picked_block()), (Month::new(2026, 10), vec![1, 12, 11, 10], 3), "October is picked where it was");
@@ -858,10 +778,42 @@ mod tests {
         assert_eq!((months(&b), b.picked_block()), (vec![2, 1, 12, 11], 3), "an arrow moves the blocks with the pick");
         b.month = Month::new(2025, 1);
         assert_eq!(months(&b)[0], 2, "a pick outside the blocks lays them out from it again");
-        b.set_view(3);
-        b.month = Month::new(2026, 12);
-        b.pick_block(2);
-        assert_eq!((b.month, months(&b), b.picked_block()), (Month::new(2025, 12), vec![2027, 2026, 2025, 2024], 2), "years too");
+    }
+
+    #[test]
+    fn the_year_block_shows_the_picked_months_year() {
+        let mut b = Budget::new(Month::new(2026, 12));
+        let cat = |id: i64, name: &str, kind: Kind, yearly: bool| ledgerly_core::BudgetCategory {
+            id, name: name.into(), archived: false, kind, rollover: false, yearly, tx_count: 1, last_date: Some("2026-11-01".into()),
+        };
+        b.data.categories = vec![cat(1, "Income", Kind::Income, false), cat(2, "Home:Repairs", Kind::Expense, true), cat(3, "Food:Groceries", Kind::Variable, false)];
+        for i in 1..=12 {
+            b.data.plans.insert((Month::new(2026, i), 1), 500_000);
+            b.data.plans.insert((Month::new(2026, i), 3), -75_000);
+            b.data.actuals.insert((Month::new(2026, i), 3), -70_000);
+        }
+        b.data.year_plans.insert((2026, 2), -120_000);
+        b.data.year_plans.insert((2027, 2), -150_000);
+        b.data.actuals.insert((Month::new(2026, 9), 2), -130_000);
+        let today = Month::new(2026, 12);
+        let (rows, _) = b.month_rows(today);
+        let find = |rows: &[BudgetRow], name: &str| rows.iter().find(|r| r.name == name).cloned().unwrap();
+        let repairs = find(&rows, "Repairs");
+        assert_eq!((repairs.year.budget.as_str(), repairs.year.spent.as_str(), repairs.year.forecast.as_str(), repairs.year.diff.as_str()), ("$1,200", "$1,300", "$1,300", "−$100"));
+        assert!(repairs.year.yearly && repairs.year.editable && repairs.year.diff_state == 2);
+        assert!(repairs.plan.is_empty() && repairs.left.is_empty(), "a yearly category has no monthly plan or left");
+        let sept = { b.month = Month::new(2026, 9); let (rows, _) = b.month_rows(today); find(&rows, "Repairs") };
+        assert!(sept.months.iter().all(|c| c.left.is_empty() && c.yearly), "nor in any month block");
+        let net = &b.month_rows(today).0[0];
+        assert_eq!((net.section, net.name.as_str()), (3, "Net"), "the net comes first");
+        assert_eq!(net.year.budget.as_str(), "$49,800", "60,000 in, 9,000 groceries and 1,200 repairs out");
+
+        b.month = Month::new(2027, 1);
+        let (rows, _) = b.month_rows(today);
+        assert_eq!((b.year_head().as_str(), find(&rows, "Repairs").year.budget.as_str(), find(&rows, "Repairs").year.forecast.as_str()), ("2027", "$1,500", "$1,500"));
+        b.set_view(1);
+        let year = b.year_rows(today);
+        assert_eq!(year.iter().find(|r| r.name == "Repairs").map(|r| r.year.budget.to_string()), Some("$1,500".into()), "the Year view has it too");
     }
 
     #[test]

@@ -1001,8 +1001,12 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_page_shown(4);
     let ui = app.global::<BudgetUi>();
     ensure!(ui.get_rows().row_count() > 10, "budget month has {} rows", ui.get_rows().row_count());
-    let stats: Vec<String> = ui.get_stats().iter().map(|s| format!("{} {} ({})", s.label, s.value, s.note)).collect();
-    println!("23 budget {}: {} | {stats:?} | render {}", ui.get_title(), ui.get_subtitle(), ms(shot("23-budget-month.png")?));
+    let net = ui.get_rows().row_data(0).context("no rows")?;
+    ensure!(ui.get_view() == 2 && net.section == 3 && !net.year.budget.is_empty(), "the Months view should open with the year's net first: {:?}", net.name);
+    println!(
+        "23 budget {}: {} | net {}: budget {} spent {} forecast {} ({}) | render {}",
+        ui.get_title(), ui.get_subtitle(), ui.get_year_head(), net.year.budget, net.year.spent, net.year.forecast, net.year.diff, ms(shot("23-budget-month.png")?)
+    );
     // An earlier step renamed Groceries.
     let row = |name: &str| ui.get_rows().iter().find(|r| !r.is_group && r.name.starts_with(name));
     let groceries = row("Groceries").context("no Groceries row")?;
@@ -1034,13 +1038,6 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(row("Groceries").and_then(|r| r.months.row_data(1)).is_some_and(|c| c.plan == "$765.00"), "plan typed in the second block did not stick");
     ui.invoke_plan_edited_at(1, g.id, before.clone());
     println!("23c months view {heads:?}: render {}", ms(shot("23c-budget-months.png")?));
-    ui.invoke_fit_changed(3);
-    ui.invoke_set_view(3);
-    let years: Vec<String> = ui.get_month_heads().iter().map(|h| h.to_string()).collect();
-    ensure!(years.first().is_some_and(|y| y.parse::<i32>().is_ok()) && years.windows(2).all(|w| w[0] > w[1]), "Years view shows {years:?}");
-    println!("23d years view {years:?} | {:?} | render {}", ui.get_subtitle(), ms(shot("23d-budget-years.png")?));
-    ui.invoke_fit_changed(2);
-    ui.invoke_set_view(0);
 
     // Order: drag rows by their handle (the drop is worked out from the distance moved).
     let rows_now = || -> Vec<crate::BudgetRow> { ui.get_rows().iter().collect() };
@@ -1128,10 +1125,47 @@ pub fn run(dir: &Path) -> Result<()> {
     let mortgage = ui.get_year_rows().iter().find(|r| r.name == "Mortgage").context("no Mortgage row")?;
     // The year grid runs December to January: the last column is January.
     ui.invoke_year_cell_clicked(mortgage.id, 11);
-    ensure!(ui.get_view() == 0 && ui.get_detail_open(), "clicking a month did not open it");
+    ensure!(ui.get_view() == 2 && ui.get_detail_open(), "clicking a month did not open it");
     println!("   clicked Mortgage, Jan: {} | {}", ui.get_title(), ui.get_detail_summary());
     ui.set_detail_open(false);
     ui.invoke_go_today();
+
+    // A category budgeted for the year: one amount, typed in the year block; months show only
+    // what was spent. A monthly one's year amount is spread over its months.
+    let row = |name: &str| ui.get_rows().iter().find(|r| !r.is_group && r.name.starts_with(name));
+    let gifts = row("Gifts").context("no Gifts row")?;
+    ensure!(gifts.yearly && gifts.year.yearly && gifts.plan.is_empty() && gifts.months.iter().all(|c| c.yearly), "the demo's Gifts should be yearly");
+    ui.invoke_year_plan_edited(gifts.id, "1200".into());
+    let g = row("Gifts").context("Gifts gone")?;
+    ensure!(g.year.budget == "$1,200", "typed 1200 for the year, budget shows {:?}: {}", g.year.budget, ui.get_message());
+    println!("27 yearly Gifts: budget {} spent {} forecast {} ({}) | render {}", g.year.budget, g.year.spent, g.year.forecast, g.year.diff, ms(shot("27-budget-yearly.png")?));
+    ui.invoke_open_detail(gifts.id);
+    ensure!(ui.get_detail_yearly() && ui.get_detail_plan() == "$1,200.00", "the panel should show the year's amount: {:?}", ui.get_detail_plan());
+    println!("   panel: {} | suggestions {:?} | render {}", ui.get_detail_summary(),
+        ui.get_detail_suggestions().iter().map(|s| format!("{} {}", s.label, s.value)).collect::<Vec<_>>(), ms(shot("27b-budget-yearly-panel.png")?));
+    ui.invoke_set_yearly(false);
+    ensure!(row("Gifts").is_some_and(|r| !r.yearly && !r.plan.is_empty()), "back to monthly: its monthly plans should be back");
+    ui.invoke_set_yearly(true);
+    ensure!(row("Gifts").is_some_and(|r| r.yearly && r.year.budget == "$1,200"), "yearly again: the amount should be kept");
+    ui.set_detail_open(false);
+    let groceries = row("Groceries").context("no Groceries row")?;
+    ui.invoke_year_plan_edited(groceries.id, "9000".into());
+    let g = row("Groceries").context("Groceries gone")?;
+    ensure!(g.year.budget == "$9,000" && g.plan == "$750.00", "9,000 for the year should be 750 a month: {} / {} ({})", g.year.budget, g.plan, ui.get_message());
+    println!("   Groceries 9,000 for the year: {}", ui.get_message());
+    ui.invoke_step(-1);
+    ensure!(ui.get_year_head() == ui.get_title().split(' ').last().unwrap_or(""), "the year block follows the picked month");
+    ui.invoke_go_today();
+    // A wide window: full-size columns and more months. The first render lays it out.
+    window.set_size(PhysicalSize::new(1920, 1080));
+    render(&window, None)?;
+    let wide = ms(shot("27c-budget-wide.png")?);
+    ensure!(ui.get_month_heads().row_count() >= 3, "a wide window should show at least three months");
+    ui.invoke_set_view(1);
+    println!("   wide: {} months | render {wide} | year {}", ui.get_month_heads().row_count(), ms(shot("27d-budget-year-wide.png")?));
+    ui.invoke_set_view(2);
+    window.set_size(PhysicalSize::new(W, H));
+    render(&window, None)?;
 
     // Bills: the Cashflow items, matched to this month's transactions; add and delete one.
     app.set_page(5);
