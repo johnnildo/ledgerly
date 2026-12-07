@@ -22,9 +22,10 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
   type, attachments (receipts, PDFs, screenshots pasted with Ctrl+V), editing and deleting.
 - **Transfers**: the two sides of a transfer between your accounts are linked; pick the account,
   and Ledgerly finds the matching row there or creates it. Click to jump to the other side.
-- **Budget**: plans per category and month, or one amount for the year (repairs, travel,
-  gifts), with the year's budget, spending and forecast beside the months. Notes on why a month
-  went over, plans filled from averages, from your bills or from last year.
+- **Budget**: a budget per category for the year that stays put, with the months as the
+  projection, and the year's spending and forecast beside them. Lumpy costs (repairs, travel,
+  gifts) get one amount and the months they are expected in. Notes on why a month went over,
+  plans filled from averages, from your bills or from last year.
 - **Bills and cash flow**: recurring bills, card statements estimated from what is charged so
   far, settle-ups with someone you share costs with, and an account's balance run forward.
 - **Reports**: net worth by month, split into liquid money, investments and education savings;

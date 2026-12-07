@@ -1204,6 +1204,16 @@ fn push_detail(app: &AppWindow, st: &AppState, reset_note: bool) {
             ui.set_detail_summary(b.line_summary(&l, today).into());
             ui.set_detail_yearly(l.yearly);
             ui.set_detail_year(b.month.year);
+            let expected: Vec<crate::ExpectedMonth> = (1..=12)
+                .map(|i| Month::new(b.month.year, i))
+                .filter(|&m| l.yearly && b.data.plan(m, id) != 0)
+                .map(|m| crate::ExpectedMonth {
+                    month: m.short().into(),
+                    amount: amount(crate::budget::shown(l.kind, b.data.plan(m, id))).into(),
+                    flagged: b.data.expected_unspent(id, m, today),
+                })
+                .collect();
+            ui.set_detail_expected(ModelRc::new(VecModel::from(expected)));
             let plan = if l.yearly { crate::budget::plan_text(&ledgerly_core::Line { plan: b.data.year_plan(b.month.year, id), ..l.clone() }) } else { crate::budget::plan_text(&l) };
             ui.set_detail_plan(plan.into());
             ui.set_detail_kind(crate::budget::kind_index(l.kind));
@@ -1420,7 +1430,7 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         after_budget_change(&app, st, result);
     });
 
-    // The year block: a yearly category's amount, or a monthly one's spread over its months.
+    // The year block: a category's budget for the year (spread over a monthly one's empty months).
     let (weak, s) = (app.as_weak(), state.clone());
     ui.on_year_plan_edited(move |id, text| {
         let Some(app) = weak.upgrade() else { return };
@@ -1429,20 +1439,10 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let id = i64::from(id);
         let kind = st.budget.data.categories.iter().find(|c| c.id == id).map_or(Kind::Expense, |c| c.kind);
         let year = st.budget.month.year;
-        let yearly = st.budget.data.is_yearly(id);
         let result = crate::budget::parse_plan(kind, &text).and_then(|cents| {
-            if yearly {
-                st.db.set_year_plan(year, id, cents).map(|_| String::new())
-            } else {
-                let each = ledgerly_core::spread_year(cents);
-                st.db.set_year_spread(year, id, cents).map(|_| {
-                    if cents == 0 {
-                        format!("Cleared the plans of {year}.")
-                    } else {
-                        format!("Spread over {year}: {} a month.", crate::budget::amount(each[0]))
-                    }
-                })
-            }
+            st.db.set_year_budget(year, id, cents).map(|spread| {
+                if spread { format!("Spread over {year}: {} a month.", crate::budget::amount(ledgerly_core::spread_year(cents)[0])) } else { String::new() }
+            })
         });
         after_budget_change(&app, st, result);
     });
@@ -1454,12 +1454,8 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         let Some(Detail::Category(id)) = st.budget.detail else { return };
         let year = st.budget.month.year;
-        let result = st.db.set_yearly(id, on).map(|_| {
-            if on {
-                format!("Budgeted for the year as a whole: set its {year} amount in the year column; its months show what was spent.")
-            } else {
-                "Budgeted month by month again; its earlier monthly plans are back.".into()
-            }
+        let result = st.db.set_yearly(id, on, Month::today()).map(|_| {
+            if on { format!("Budgeted for {year} as a whole.") } else { "Budgeted month by month.".into() }
         });
         after_budget_change(&app, st, result);
     });
@@ -1552,7 +1548,11 @@ fn wire_budget(app: &AppWindow, state: &Shared) {
         let plans = st.budget.data.plan_year(year, Month::today());
         let amounts = st.budget.data.plan_year_amounts(year);
         let categories = plans.iter().map(|(_, id, _)| *id).collect::<std::collections::HashSet<_>>().len();
-        let result = st.db.set_plans(&plans).and_then(|_| st.db.set_year_plans(year, &amounts)).map(|_| {
+        // Then the monthly categories' budgets for the year: their months as just planned.
+        let result = st.db.set_plans(&plans).and_then(|_| st.db.set_year_plans(year, &amounts)).and_then(|_| {
+            let targets = st.db.budget_data()?.plan_year_targets(year);
+            st.db.set_year_plans(year, &targets)
+        }).map(|_| {
             let yearly = match amounts.len() {
                 0 => String::new(),
                 1 => format!(" 1 yearly category from {}.", year - 1),

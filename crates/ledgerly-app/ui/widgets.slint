@@ -531,3 +531,68 @@ export component DangerButton inherits Rectangle {
         vertical-alignment: center;
     }
 }
+
+// The one tooltip on screen: an InfoTip under the pointer puts its text here, and the window
+// draws it above everything else.
+export global TipUi {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+// A small (i) that explains something on hover; `warn` makes it an amber (!).
+export component InfoTip inherits Rectangle {
+    in property <string> text;
+    in property <bool> warn;
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: root.warn ? Theme.warning : (touch.has-hover ? Theme.text-muted : Theme.text-faint);
+    background: root.warn ? Theme.warning-soft : transparent;
+    Text {
+        text: root.warn ? "!" : "i";
+        font-size: 9px;
+        font-weight: 800;
+        color: root.warn ? Theme.warning : (touch.has-hover ? Theme.text-muted : Theme.text-faint);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        changed has-hover => {
+            if self.has-hover {
+                TipUi.text = root.text;
+                TipUi.x = root.absolute-position.x + root.width + 6px;
+                TipUi.y = root.absolute-position.y - 5px;
+            } else if TipUi.text == root.text {
+                TipUi.text = "";
+            }
+        }
+    }
+}
+
+// Draws TipUi's text; put one at the top of the window.
+export component TipLayer inherits Rectangle {
+    // The window's width: the tip stays inside it.
+    in property <length> limit;
+    visible: TipUi.text != "";
+    x: min(TipUi.x, root.limit - self.width - 8px);
+    y: TipUi.y;
+    width: min(320px, tip-text.preferred-width + 20px);
+    height: tip-text.preferred-height + 12px;
+    border-radius: 6px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 10px;
+    drop-shadow-color: #00000040;
+    tip-text := Text {
+        x: 10px;
+        y: 6px;
+        width: parent.width - 20px;
+        text: TipUi.text;
+        font-size: Theme.font-sm;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+}

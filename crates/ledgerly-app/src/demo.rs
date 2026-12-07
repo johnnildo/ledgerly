@@ -276,8 +276,10 @@ pub fn load(db: &mut Db, today: NaiveDate) -> Result<()> {
         m = m.add(1);
     }
     db.set_plans(&plans)?;
-    // Gifts are budgeted for the year as a whole; each year starts from its months' plans.
-    db.set_yearly(id("Purchases:Gifts")?, true)?;
+    // Gifts are budgeted for the year as a whole (each year starts from its months' plans), and
+    // expected in December.
+    db.set_yearly(id("Purchases:Gifts")?, true, now)?;
+    db.set_plan(Month::new(now.year, 12), id("Purchases:Gifts")?, -45_000)?;
     db.set_note(now, 0, "A birthday dinner pushed restaurants over; hydro is up with the cold.")?;
     db.set_note(now, id("Food:Restaurants")?, "Birthday dinner with friends.")?;
     // Bills for the Cashflow page and the budget.
