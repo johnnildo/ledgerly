@@ -20,7 +20,7 @@ use ledgerly_core::{Db, secrets};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,8 @@ pub struct SyncState {
     pub status: String,
     /// When this computer last saved to Dropbox ("21:19"), for the sidebar.
     pub saved_at: String,
+    /// The local database has changes made while not syncing (by an older Ledgerly, say).
+    pub outside: bool,
 }
 
 impl Default for SyncState {
@@ -95,6 +97,7 @@ impl Default for SyncState {
             handover: sync::HANDOVER,
             status: String::new(),
             saved_at: String::new(),
+            outside: false,
         }
     }
 }
@@ -104,8 +107,18 @@ impl Default for SyncState {
 struct Ctx {
     device: String,
     db_rev: Option<String>,
+    /// The local database, and its fingerprint when it last matched Dropbox's.
+    db_path: PathBuf,
+    db_sha: Option<String>,
     download_to: PathBuf,
     attachments_dir: PathBuf,
+}
+
+/// Dropbox's newer database, downloaded next to the local one.
+struct Download {
+    path: PathBuf,
+    rev: String,
+    sha: Option<String>,
 }
 
 enum Job {
@@ -129,15 +142,17 @@ enum Job {
 }
 
 enum Outcome {
-    Opened { empty: bool, took: bool, holder: Option<(String, Duration)>, download: Option<(PathBuf, String)> },
+    /// `changed_here`: the local database no longer matches the last copy synced (it was changed
+    /// while not syncing); None when that is not known.
+    Opened { empty: bool, took: bool, holder: Option<(String, Duration)>, download: Option<Download>, changed_here: Option<bool> },
     Beat(Beat),
     Peeked(Beat),
-    Refreshed { holder: Holder, for_me: bool, download: Option<(PathBuf, String)> },
-    Uploaded { rev: String, changes: u64, files: HashSet<String>, released: bool },
+    Refreshed { holder: Holder, for_me: bool, download: Option<Download> },
+    Uploaded { rev: String, sha: Option<String>, changes: u64, files: HashSet<String>, released: bool },
     /// Another computer has the lock now.
     Lost(String),
     Asked,
-    Took { took: bool, holder: Option<(String, Duration)>, download: Option<(PathBuf, String)> },
+    Took { took: bool, holder: Option<(String, Duration)>, download: Option<Download> },
     Released,
     Contact { account: String, remote_db: Option<String>, holder: Holder },
     Fetched(usize),
@@ -153,6 +168,8 @@ fn ctx(st: &AppState) -> Ctx {
     Ctx {
         device: st.sync.device.clone(),
         db_rev: st.sync.local.db_rev.clone(),
+        db_path: st.sync.db_path.clone(),
+        db_sha: st.sync.local.db_sha.clone(),
         download_to: st.sync.db_path.with_file_name("sync-download.db"),
         attachments_dir: st.sync.attachments_dir.clone(),
     }
@@ -160,14 +177,14 @@ fn ctx(st: &AppState) -> Ctx {
 
 // ---- Jobs (any thread) ----
 
-fn newer_db(r: &dyn Remote, c: &Ctx) -> anyhow::Result<Option<(PathBuf, String)>> {
+fn newer_db(r: &dyn Remote, c: &Ctx) -> anyhow::Result<Option<Download>> {
     let Some(m) = r.metadata(sync::DATABASE)? else { return Ok(None) };
     if c.db_rev.as_deref() == Some(m.rev.as_str()) {
         return Ok(None);
     }
     let Some((bytes, m)) = sync::download_db(r)? else { return Ok(None) };
     std::fs::write(&c.download_to, bytes)?;
-    Ok(Some((c.download_to.clone(), m.rev)))
+    Ok(Some(Download { path: c.download_to.clone(), rev: m.rev, sha: Db::fingerprint_file(&c.download_to).ok() }))
 }
 
 fn other(h: &Holder) -> Option<(String, Duration)> {
@@ -182,7 +199,7 @@ fn exec(r: &dyn Remote, c: &Ctx, job: Job) -> anyhow::Result<Outcome> {
     Ok(match job {
         Job::Open => {
             if sync::check_format(r)?.is_none() {
-                return Ok(Outcome::Opened { empty: true, took: false, holder: None, download: None });
+                return Ok(Outcome::Opened { empty: true, took: false, holder: None, download: None, changed_here: None });
             }
             let seen = sync::read_lock(r)?;
             let holder = seen.holder(me);
@@ -195,7 +212,11 @@ fn exec(r: &dyn Remote, c: &Ctx, job: Job) -> anyhow::Result<Outcome> {
                 Holder::Other { .. } => false,
             };
             let holder = if took { None } else { other(&sync::read_lock(r)?.holder(me)) };
-            Outcome::Opened { empty: false, took, holder, download: newer_db(r, c)? }
+            let changed_here = match &c.db_sha {
+                Some(sha) => Some(&Db::fingerprint_file(&c.db_path)? != sha),
+                None => None,
+            };
+            Outcome::Opened { empty: false, took, holder, download: newer_db(r, c)?, changed_here }
         }
         Job::Beat => Outcome::Beat(sync::beat(r, me)?),
         Job::Peek => Outcome::Peeked(sync::peek(r, me)?),
@@ -226,6 +247,7 @@ fn exec(r: &dyn Remote, c: &Ctx, job: Job) -> anyhow::Result<Outcome> {
                 return Ok(Outcome::Lost(by));
             }
             let bytes = std::fs::read(&snapshot)?;
+            let sha = Db::fingerprint_file(&snapshot).ok();
             let _ = std::fs::remove_file(&snapshot);
             let m = match sync::upload_db(r, &bytes, known.as_deref()) {
                 Ok(m) => m,
@@ -235,7 +257,7 @@ fn exec(r: &dyn Remote, c: &Ctx, job: Job) -> anyhow::Result<Outcome> {
             if release {
                 sync::release(r, me)?;
             }
-            Outcome::Uploaded { rev: m.rev, changes, files: have, released: release }
+            Outcome::Uploaded { rev: m.rev, sha, changes, files: have, released: release }
         }
         Job::Ask => {
             sync::ask(r, me)?;
@@ -395,17 +417,20 @@ fn reopen(st: &mut AppState, writable: bool) -> anyhow::Result<()> {
 }
 
 /// Puts a downloaded database in place of the local one (backed up first).
-fn replace(st: &mut AppState, tmp: &Path, rev: &str) -> anyhow::Result<()> {
-    backup(st, "before-download");
+/// Puts Dropbox's copy in place of the local database, after a backup (named `not-synced` when
+/// the local one had changes of its own). Returns that backup.
+fn replace(st: &mut AppState, d: &Download) -> anyhow::Result<Option<PathBuf>> {
+    let kept = backup(st, if st.sync.outside { "not-synced" } else { "before-download" });
     let path = st.sync.db_path.clone();
     st.db = Db::open_in_memory()?;
     for ext in ["db-wal", "db-shm"] {
         let _ = std::fs::remove_file(path.with_extension(ext));
     }
-    std::fs::rename(tmp, &path)?;
-    st.sync.local.db_rev = Some(rev.to_string());
+    std::fs::rename(&d.path, &path)?;
+    st.sync.local.db_rev = Some(d.rev.clone());
+    st.sync.local.db_sha = d.sha.clone();
     let _ = st.sync.local.save(&st.sync.local_path);
-    Ok(())
+    Ok(kept)
 }
 
 /// After the database was swapped or reopened: every page shows what it holds now.
@@ -418,39 +443,53 @@ fn missing_files(st: &AppState) -> Vec<String> {
     st.db.all_attachments().unwrap_or_default().into_iter().map(|a| a.file).filter(|f| !st.sync.attachments_dir.join(f).exists()).collect()
 }
 
-fn holding(app: &AppWindow, state: &Shared, download: Option<(PathBuf, String)>) {
+/// Dropbox's newer copy replaces the local database. Changes made here while not syncing cannot
+/// go up any more (Dropbox moved on): they are set aside, and the user is told where.
+fn put_in_place(app: &AppWindow, st: &mut AppState, download: Option<Download>) {
+    let Some(d) = download else { return };
+    match replace(st, &d) {
+        Ok(kept) if st.sync.outside => {
+            st.sync.outside = false;
+            let place = kept.map(|p| format!(" They are kept in {}.", p.display())).unwrap_or_default();
+            crate::notice::show(app, format!("Dropbox had a newer copy, so it replaced changes made on this computer while it was not syncing.{place}").into());
+        }
+        Ok(_) => {}
+        Err(e) => crate::notice::show(app, format!("Could not put Dropbox's copy in place: {e:#}").into()),
+    }
+}
+
+fn holding(app: &AppWindow, state: &Shared, download: Option<Download>) {
     let fetch = {
         let mut st = state.borrow_mut();
         let st = &mut *st;
-        if let Some((tmp, rev)) = download
-            && let Err(e) = replace(st, &tmp, &rev)
-        {
-            crate::notice::show(app, format!("Could not put Dropbox's copy in place: {e:#}").into());
-        }
+        put_in_place(app, st, download);
         if let Err(e) = reopen(st, true) {
             crate::notice::show(app, format!("Could not open the database: {e:#}").into());
         }
         st.sync.mode = Mode::Holding;
         st.sync.status.clear();
         st.sync.last_beat = Instant::now();
+        // Changes made while not syncing (and Dropbox has nothing newer): send them now.
+        if std::mem::take(&mut st.sync.outside) {
+            st.sync.uploaded = u64::MAX;
+        }
         push(app, st);
         missing_files(st)
     };
     refresh_pages(app, state);
+    if state.borrow().sync.uploaded == u64::MAX {
+        upload(app, state, false);
+    }
     if !fetch.is_empty() {
         run(app, state, Job::Fetch { names: fetch });
     }
 }
 
-fn read_only(app: &AppWindow, state: &Shared, holder: Option<String>, why: String, download: Option<(PathBuf, String)>) {
+fn read_only(app: &AppWindow, state: &Shared, holder: Option<String>, why: String, download: Option<Download>) {
     let fetch = {
         let mut st = state.borrow_mut();
         let st = &mut *st;
-        if let Some((tmp, rev)) = download
-            && let Err(e) = replace(st, &tmp, &rev)
-        {
-            crate::notice::show(app, format!("Could not put Dropbox's copy in place: {e:#}").into());
-        }
+        put_in_place(app, st, download);
         if let Err(e) = reopen(st, false) {
             crate::notice::show(app, format!("Could not open the database: {e:#}").into());
         }
@@ -469,11 +508,18 @@ fn handle(app: &AppWindow, state: &Shared, out: Outcome) {
     state.borrow_mut().sync.busy = false;
     match out {
         Outcome::Opened { empty: true, .. } => publish(app, state, None),
-        Outcome::Opened { took: true, download, .. } => {
+        Outcome::Opened { took: true, download, changed_here, .. } => {
+            // Not known (sync.json from before 0.3.8): sending the database again is harmless.
+            state.borrow_mut().sync.outside = changed_here.unwrap_or(true);
             holding(app, state, download);
             watch(app, state);
         }
-        Outcome::Opened { holder, download, .. } => {
+        Outcome::Opened { holder, download, changed_here, .. } => {
+            let outside = changed_here == Some(true);
+            state.borrow_mut().sync.outside = outside;
+            if outside && download.is_none() {
+                crate::notice::show(app, "This computer has changes that are not in Dropbox yet. Take over to send them.".into());
+            }
             let (name, seen) = holder.unwrap_or_else(|| ("another computer".into(), Duration::ZERO));
             read_only(app, state, Some(name.clone()), format!("Read-only: Ledgerly is open on {name} (seen {}).", ago(seen)), download);
             watch(app, state);
@@ -500,11 +546,12 @@ fn handle(app: &AppWindow, state: &Shared, out: Outcome) {
                 crate::notice::show(app, "Newer data came from Dropbox.".into());
             }
         }
-        Outcome::Uploaded { rev, changes, files, released } => {
+        Outcome::Uploaded { rev, sha, changes, files, released } => {
             let to = {
                 let mut st = state.borrow_mut();
                 st.sync.uploaded = changes;
                 st.sync.local.db_rev = Some(rev);
+                st.sync.local.db_sha = sha;
                 st.sync.remote_files = Some(files);
                 let path = st.sync.local_path.clone();
                 st.sync.local.enabled = true;
@@ -822,9 +869,10 @@ pub fn closing(state: &Shared) {
         (r, ctx(&st), job)
     };
     match exec(&*remote, &c, job) {
-        Ok(Outcome::Uploaded { rev, .. }) => {
+        Ok(Outcome::Uploaded { rev, sha, .. }) => {
             let mut st = state.borrow_mut();
             st.sync.local.db_rev = Some(rev);
+            st.sync.local.db_sha = sha;
             let path = st.sync.local_path.clone();
             let _ = st.sync.local.save(&path);
         }
@@ -903,6 +951,7 @@ fn choose(app: &AppWindow, state: &Shared, dropbox_copy: bool) {
         st.sync.local.enabled = true;
         // Unknown, so that Dropbox's copy comes down.
         st.sync.local.db_rev = None;
+        st.sync.local.db_sha = None;
         let path = st.sync.local_path.clone();
         let _ = st.sync.local.save(&path);
         backup(&st, "before-connecting");
@@ -921,6 +970,7 @@ fn disconnect(app: &AppWindow, state: &Shared) {
         let mut st = state.borrow_mut();
         st.sync.local.enabled = false;
         st.sync.local.db_rev = None;
+        st.sync.local.db_sha = None;
         let path = st.sync.local_path.clone();
         let _ = st.sync.local.save(&path);
         st.sync.remote = None;
@@ -1008,4 +1058,120 @@ pub fn start(app: &AppWindow, state: &Shared, remote: Option<Arc<dyn Remote>>) {
 pub fn readonly_text(app: &AppWindow) -> SharedString {
     let why = app.global::<SyncUi>().get_readonly_why();
     if why.is_empty() { "This copy is read-only.".into() } else { why }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ledgerly_core::NewTx;
+    use ledgerly_core::sync::Memory;
+
+    fn tx(id: &str) -> NewTx {
+        NewTx {
+            id: id.into(),
+            source: "s".into(),
+            account: "Chequing".into(),
+            date: "2026-01-05".into(),
+            payee: "P".into(),
+            category: "Food".into(),
+            memo: String::new(),
+            amount_cents: -100,
+            external_id: String::new(),
+        }
+    }
+
+    /// A computer with its own database in `dir`, as `exec` sees it.
+    fn computer(dir: &std::path::Path, device: &str) -> Ctx {
+        std::fs::create_dir_all(dir).unwrap();
+        Ctx { device: device.into(), db_rev: None, db_path: dir.join("ledgerly.db"), db_sha: None, download_to: dir.join("sync-download.db"), attachments_dir: dir.join("attachments") }
+    }
+
+    /// Sends `c`'s database up (as `publish` or `upload` would) and records what was sent.
+    fn send(r: &Memory, c: &mut Ctx, publish: bool) {
+        let snapshot = c.db_path.with_file_name("sync-upload.db");
+        Db::open(&c.db_path).unwrap().snapshot(&snapshot).unwrap();
+        let job = Job::Upload { snapshot: snapshot.clone(), files: vec![], known: c.db_rev.clone(), changes: 1, publish, release: false };
+        let Outcome::Uploaded { rev, sha, .. } = exec(r, c, job).unwrap() else { panic!("not uploaded") };
+        assert!(!snapshot.exists(), "the upload copy is cleaned up");
+        c.db_rev = Some(rev);
+        c.db_sha = sha;
+    }
+
+    fn open(r: &Memory, c: &Ctx) -> (bool, Option<Download>, Option<bool>) {
+        let Outcome::Opened { took, download, changed_here, .. } = exec(r, c, Job::Open).unwrap() else { panic!("not opened") };
+        (took, download, changed_here)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ledgerly-sync-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn changes_made_while_not_syncing_are_noticed_at_start() {
+        let dir = scratch("outside");
+        let r = Memory::default();
+        let mut c = computer(&dir, "box");
+        Db::open(&c.db_path).unwrap().replace_source("s", &[tx("1")]).unwrap();
+        send(&r, &mut c, true);
+        assert!(c.db_sha.is_some(), "the upload records the fingerprint");
+
+        // Untouched since: nothing to send, nothing to fetch.
+        assert_eq!(open(&r, &c).2, Some(false));
+
+        // An older Ledgerly imports something while Dropbox is not watching.
+        Db::open(&c.db_path).unwrap().replace_source("s", &[tx("1"), tx("2")]).unwrap();
+        let (took, download, changed_here) = open(&r, &c);
+        assert!(took && download.is_none());
+        assert_eq!(changed_here, Some(true), "the import must be noticed");
+
+        // Sent, it matches again.
+        send(&r, &mut c, false);
+        assert_eq!(open(&r, &c).2, Some(false));
+
+        // A sync.json from before fingerprints: not known either way.
+        c.db_sha = None;
+        assert_eq!(open(&r, &c).2, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_download_carries_its_fingerprint() {
+        let dir = scratch("download");
+        let r = Memory::default();
+        let mut boxed = computer(&dir.join("box"), "box");
+        Db::open(&boxed.db_path).unwrap().replace_source("s", &[tx("1")]).unwrap();
+        send(&r, &mut boxed, true);
+        exec(&r, &boxed, Job::Release).unwrap();
+
+        // A second computer with an empty database takes Dropbox's copy.
+        let surface = computer(&dir.join("surface"), "surface");
+        Db::open(&surface.db_path).unwrap();
+        let (took, download, _) = open(&r, &surface);
+        let d = download.expect("Dropbox's copy should come down");
+        assert!(took);
+        assert_eq!(Some(d.rev), boxed.db_rev);
+        assert_eq!(d.sha, boxed.db_sha, "what came down is what went up");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reading_the_database_is_not_a_change() {
+        let dir = scratch("reading");
+        let r = Memory::default();
+        let mut c = computer(&dir, "box");
+        Db::open(&c.db_path).unwrap().replace_source("s", &[tx("1")]).unwrap();
+        send(&r, &mut c, true);
+        {
+            // What the app does at start: open read-only, read every page's data, reopen writable.
+            let db = Db::open_read_only(&c.db_path).unwrap();
+            db.budget_data().unwrap();
+            db.all_attachments().unwrap();
+            drop(db);
+            Db::open(&c.db_path).unwrap().budget_data().unwrap();
+        }
+        assert_eq!(open(&r, &c).2, Some(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

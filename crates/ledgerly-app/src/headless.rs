@@ -757,6 +757,28 @@ pub fn run(dir: &Path) -> Result<()> {
     let listed = app.get_all_att_rows().row_data(0).context("no row")?;
     app.invoke_preview_select(listed.id);
     println!("22 attachments page: {} | preview {:?} | render {}", app.get_all_att_summary(), app.get_preview().name, ms(shot("22-attachments-page.png")?));
+
+    // A PDF the renderer cannot read (an encrypted bank statement, say) gets the file icon once;
+    // it used to be retried on every refresh, each refresh asking again: the page never settled
+    // and clicks on it were lost.
+    let previews = work.join("previews");
+    state.borrow_mut().previews_dir = previews.clone();
+    let locked = inbox.join("fatura locked.pdf");
+    std::fs::write(&locked, format!("%PDF-1.6\nencrypted {}\n", std::process::id()))?;
+    app.invoke_att_files_picked(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(locked.to_string_lossy().as_ref())])));
+    app.invoke_page_shown(3);
+    ensure!(state.borrow().thumbs_running, "the unread PDF should be tried once");
+    let start = Instant::now();
+    while !std::fs::read_dir(&previews).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".failed")) {
+        ensure!(start.elapsed() < Duration::from_secs(10), "the failed render was not remembered");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.invoke_preview_select(listed.id);
+    app.invoke_all_att_thumbs_ready();
+    ensure!(!state.borrow().thumbs_running, "the unreadable PDF was queued again: the page would refresh forever");
+    ensure!(app.get_preview().id == listed.id, "the refresh dropped the selection");
+    println!("   an unreadable PDF is tried once; the selection stays");
+
     app.invoke_all_att_goto(listed.id);
     ensure!(app.get_page() == 0 && app.get_selected() >= 0, "go to transaction did not select a register row");
     println!("   go to transaction: register row {} selected", app.get_selected());
@@ -1370,6 +1392,26 @@ fn sync_check(app: &AppWindow, state: &Shared, work: &Path, window: &MinimalSoft
     }
     println!("   {} attachment files are in Dropbox, byte for byte", names.len());
     println!("   closing let go of the lock");
+
+    // Changed while not syncing (an older Ledgerly, say): the next start sends it.
+    let before = state.borrow().sync.local.db_rev.clone();
+    {
+        let other = ledgerly_core::Db::open(&state.borrow().sync.db_path)?;
+        other.set_archived(cat.id, !cat.archived)?;
+        other.set_archived(cat.id, cat.archived)?;
+        let cats = other.categories()?;
+        let last = cats.last().context("no categories")?;
+        other.set_archived(last.id, !last.archived)?;
+    }
+    sync_ui::start(app, state, Some(mem.clone()));
+    ensure!(state.borrow().sync.mode == Mode::Holding, "restarted: {:?}", state.borrow().sync.mode);
+    ensure!(state.borrow().sync.local.db_rev != before, "the change made while not syncing was not sent");
+    let (bytes, _) = sync::download_db(&*mem)?.context("no database in Dropbox")?;
+    let sent = work.join("sent.db");
+    std::fs::write(&sent, bytes)?;
+    ensure!(ledgerly_core::Db::fingerprint_file(&sent)? == state.borrow().db.fingerprint()?, "Dropbox's copy differs from this computer's");
+    println!("   a change made while not syncing went up at the next start");
+    sync_ui::closing(state);
     Ok(())
 }
 
