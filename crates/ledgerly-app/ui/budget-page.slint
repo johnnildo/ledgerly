@@ -101,8 +101,10 @@ export global BudgetUi {
     in property <[BudgetRow]> rows;
     in property <[YearRow]> year-rows;
     in property <[string]> month-labels;
-    // Month names over the Months view's blocks.
+    // Month names over the Months view's blocks; clicking one picks it.
     in property <[string]> month-heads;
+    in property <int> picked-head: -1;
+    callback head-clicked(int);
     in property <string> month-note;
     in property <string> message;
     in property <string> plan-this-year;
@@ -607,9 +609,11 @@ export component BudgetPage inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
-                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-left; clicked => { BudgetUi.step(-1); } } }
+                // The Months and Years views put the newest on the left, so there the left arrow
+                // goes forward in time; the Month and Year views go back, as usual.
+                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-left; clicked => { BudgetUi.step(BudgetUi.view >= 2 ? 1 : -1); } } }
                 Text { text: BudgetUi.title; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-right; clicked => { BudgetUi.step(1); } } }
+                VerticalLayout { alignment: center; IconButton { icon: Icons.chevron-right; clicked => { BudgetUi.step(BudgetUi.view >= 2 ? -1 : 1); } } }
                 VerticalLayout { alignment: center; GhostButton { text: "Today"; min-width: 64px; clicked => { BudgetUi.go-today(); } } }
             }
             Text { text: BudgetUi.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
@@ -753,6 +757,10 @@ export component BudgetPage inherits VerticalLayout {
                           height: parent.height;
                           background: Theme.border;
                       }
+                      head-touch := TouchArea {
+                          mouse-cursor: pointer;
+                          clicked => { BudgetUi.head-clicked(k); }
+                      }
                       VerticalLayout {
                         alignment: center;
                         spacing: 4px;
@@ -760,7 +768,7 @@ export component BudgetPage inherits VerticalLayout {
                             text: h;
                             font-size: Theme.font-md;
                             font-weight: 700;
-                            color: Theme.text;
+                            color: k == BudgetUi.picked-head ? Theme.accent : (head-touch.has-hover ? Theme.text : Theme.text-muted);
                             horizontal-alignment: center;
                         }
                         HorizontalLayout {
