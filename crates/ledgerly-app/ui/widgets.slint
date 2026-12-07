@@ -127,6 +127,10 @@ export component InputField inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback edited(string);
     callback accepted(string);
+    // With catch-down, the Down arrow calls down-pressed instead of reaching the text: a search
+    // box above a list moves into the list.
+    in property <bool> catch-down;
+    callback down-pressed();
 
     public function focus-input() {
         input.focus();
@@ -161,18 +165,29 @@ export component InputField inherits Rectangle {
             min-width: 40px;
             preferred-width: 120px;
             clip: true;
-            input := TextInput {
+            FocusScope {
                 width: 100%;
                 height: 100%;
-                vertical-alignment: center;
-                font-size: Theme.font-md;
-                color: Theme.text;
-                selection-background-color: Theme.accent-soft;
-                selection-foreground-color: Theme.text;
-                single-line: true;
-                input-type: root.password ? InputType.password : InputType.text;
-                edited => { root.edited(self.text); }
-                accepted => { root.accepted(self.text); }
+                capture-key-pressed(event) => {
+                    if root.catch-down && event.text == Key.DownArrow {
+                        root.down-pressed();
+                        return accept;
+                    }
+                    reject
+                }
+                input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    vertical-alignment: center;
+                    font-size: Theme.font-md;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent-soft;
+                    selection-foreground-color: Theme.text;
+                    single-line: true;
+                    input-type: root.password ? InputType.password : InputType.text;
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(self.text); }
+                }
             }
             if input.text == "": Text {
                 width: 100%;

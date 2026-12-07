@@ -42,9 +42,10 @@ export component CategoryPicker inherits Rectangle {
         search.focus-input();
     }
 
+    // Scrolls the highlighted row into view, with its group's header when it is the first in it.
     function reveal() {
         if root.highlight * root.row-h < -root.scroll-y {
-            root.scroll-y = -root.highlight * root.row-h;
+            root.scroll-y = -(root.highlight - (root.highlight > 0 && root.rows[root.highlight - 1].is-group ? 1 : 0)) * root.row-h;
         } else if (root.highlight + 1) * root.row-h > -root.scroll-y + root.list-h {
             root.scroll-y = -((root.highlight + 1) * root.row-h - root.list-h);
         }

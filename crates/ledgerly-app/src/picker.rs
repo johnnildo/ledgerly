@@ -154,14 +154,14 @@ impl Picker {
     }
 
     /// The category row `delta` categories away from `from`, skipping parent headers and
-    /// stopping at either end of the list.
+    /// wrapping around: Up on the first goes to the last, Down on the last to the first.
     pub fn step(&self, from: i32, delta: i32) -> i32 {
         let categories: Vec<usize> = (0..self.rows.len()).filter(|&r| self.rows[r].is_some()).collect();
         let Some(&last) = categories.last() else { return -1 };
         let Some(at) = categories.iter().position(|&r| r as i32 == from) else {
             return if delta < 0 { last as i32 } else { categories[0] as i32 };
         };
-        let to = (at as i64 + i64::from(delta)).clamp(0, categories.len() as i64 - 1);
+        let to = (at as i64 + i64::from(delta)).rem_euclid(categories.len() as i64);
         categories[to as usize] as i32
     }
 }
@@ -226,13 +226,19 @@ mod tests {
     }
 
     #[test]
-    fn arrows_skip_headers_and_stop_at_the_ends() {
+    fn arrows_skip_headers_and_wrap_at_the_ends() {
         let mut p = picker();
         p.filter("", "");
         assert_eq!(p.step(2, 1), 4, "skips the FOOD header");
         assert_eq!(p.step(4, -1), 2);
-        assert_eq!(p.step(1, -1), 1, "stays on the first category");
-        assert_eq!(p.step(10, 1), 10, "stays on the last line");
+        assert_eq!(p.step(1, -1), 10, "Up on the first goes to the last line");
+        assert_eq!(p.step(10, 1), 1, "Down on the last goes to the first category");
         assert_eq!(p.step(-1, 1), 1);
+        // Filtered: BILLS, Life Insurance, TRANSPORTATION, Insurance.
+        p.filter("insur", "");
+        assert_eq!(p.step(1, -1), 3, "wraps within the matches");
+        assert_eq!(p.step(3, 1), 1);
+        p.filter("TRANSPORT", "");
+        assert_eq!(p.step(1, 1), 1, "one match stays put");
     }
 }

@@ -174,6 +174,55 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(!app.get_picker_open() && after == "Bills:Life Insurance", "typing 'bills life' + Enter filed it under {after:?}");
     println!("06 category edit by typing 'bills life' + Enter: {before:?} -> {after:?}");
 
+    // The keyboard on the Register: the picker gave focus back, so the arrows move the selection,
+    // Shift extends it, Enter opens the category list on the row and the list wraps around.
+    ensure!(app.get_selected() == 0, "row 1 should still be selected");
+    // Where a click on a category opened the list, left as it was.
+    let click_x = app.get_picker_x();
+    press(&window, Key::DownArrow);
+    press(&window, Key::DownArrow);
+    press(&window, Key::UpArrow);
+    ensure!(app.get_selected() == 1, "Down, Down, Up should select row 2, not {}", app.get_selected());
+    press(&window, Key::UpArrow);
+    press(&window, Key::UpArrow);
+    ensure!(app.get_selected() == 0, "Up stops at the first row: {}", app.get_selected());
+    window.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+    press(&window, Key::DownArrow);
+    press(&window, Key::DownArrow);
+    window.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+    ensure!(app.get_mark_count() == 3, "Shift+Down twice should pick 3 rows: {}", app.get_mark_count());
+    press(&window, Key::DownArrow);
+    ensure!(app.get_mark_count() == 0 && app.get_selected() == 3, "Down after a range selects row 4 alone: {} picked, row {}", app.get_mark_count(), app.get_selected() + 1);
+    press(&window, Key::Return);
+    ensure!(app.get_picker_open(), "Enter did not open the category list");
+    let row_top = first_row_y - 25.0 + 3.0 * 50.0;
+    ensure!((app.get_picker_cell_top() - (row_top + 6.0)).abs() < 1.0 && (app.get_picker_x() - click_x).abs() < 1.0, "the list should open at row 4's category: top {} x {} (row top {row_top}, a click opens it at x {click_x})", app.get_picker_cell_top(), app.get_picker_x());
+    println!("06p Enter on row 4 opens the category list | render {}", ms(shot("06p-enter-picker.png")?));
+    type_text(&window, "insur");
+    let first = app.get_picker_highlight();
+    press(&window, Key::UpArrow);
+    let last = app.get_picker_rows().iter().enumerate().filter(|(_, r)| !r.is_group).map(|(i, _)| i as i32).last().unwrap_or(-1);
+    ensure!(picker_categories(&app).len() < 2 || (app.get_picker_highlight() == last && last != first), "Up on the first match should wrap to the last: {} (first {first}, last {last})", app.get_picker_highlight());
+    press(&window, Key::DownArrow);
+    ensure!(app.get_picker_highlight() == first, "Down on the last match should wrap to the first");
+    press(&window, Key::Escape);
+    ensure!(!app.get_picker_open(), "Escape should close the list");
+    press(&window, Key::DownArrow);
+    ensure!(app.get_selected() == 4, "after the list closes the arrows work again: row {}", app.get_selected() + 1);
+    press(&window, Key::Delete);
+    ensure!(app.get_del_open() && app.get_del_title().starts_with("Delete"), "Delete should ask about the selected row");
+    app.set_del_open(false);
+    // Down in the search box goes to the list. The X focuses the box as it clears it.
+    app.set_reg_search("a".into());
+    shot("06p2-search-before-down.png")?;
+    let (clear_x, clear_y) = (app.get_probe_search_clear_x(), app.get_probe_search_clear_y());
+    click(&window, clear_x, clear_y);
+    app.set_selected(2);
+    press(&window, Key::DownArrow);
+    press(&window, Key::DownArrow);
+    ensure!(app.get_reg_search().is_empty() && app.get_selected() == 3, "Down from the search box should move into the list, then on: row {}", app.get_selected() + 1);
+    println!("   arrows, Shift, Enter, wrap, Delete and Down from search: ok");
+
     // The X at the end of a text box clears it, and the filter with it.
     app.set_reg_search("hydro".into());
     app.invoke_filter_changed("hydro".into());
