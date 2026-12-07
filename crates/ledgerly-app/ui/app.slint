@@ -673,6 +673,18 @@ export component AppWindow inherits Window {
                                 placeholder: "Search payee, memo, category or account";
                                 text <=> root.reg-search;
                                 edited(text) => { root.filter-changed(text); }
+                                // Down moves into the list, on the selected row or the first.
+                                catch-down: true;
+                                down-pressed => {
+                                    if root.rows.length > 0 {
+                                        reg-keys.focus();
+                                        if root.selected < 0 || root.selected >= root.rows.length {
+                                            reg-keys.move-to(0, false);
+                                        } else {
+                                            reg-keys.reveal(root.selected);
+                                        }
+                                    }
+                                }
                             }
                             // Only transactions without a category; amber while there are any.
                             uncat := Rectangle {
@@ -727,9 +739,83 @@ export component AppWindow inherits Window {
                         Divider { }
 
                         // Ctrl+V on the selected transaction attaches copied files or a screenshot.
+                        // Up and Down move the selection (with Shift, they extend it), Enter opens
+                        // the category list and Delete deletes.
                         reg-keys := FocusScope {
                           vertical-stretch: 1;
+                          // The category list was opened from here: focus comes back when it closes.
+                          property <bool> refocus;
+                          property <bool> picker-shown: root.picker-open;
+                          // The moving end of a Shift range; the selected row is where it started.
+                          property <int> cursor: -1;
+                          changed picker-shown => {
+                              if !self.picker-shown && self.refocus {
+                                  self.refocus = false;
+                                  self.focus();
+                              }
+                          }
+
+                          // Scrolls row `i` into view.
+                          public function reveal(i: int) {
+                              if i * Theme.row-height < -root.list-viewport-y {
+                                  root.list-viewport-y = -i * Theme.row-height;
+                              } else if (i + 1) * Theme.row-height > -root.list-viewport-y + reg-list.visible-height {
+                                  root.list-viewport-y = -((i + 1) * Theme.row-height - reg-list.visible-height);
+                              }
+                          }
+
+                          // Selects row `i` as a click would; `extend` as a Shift+click.
+                          public function move-to(i: int, extend: bool) {
+                              self.cursor = i;
+                              root.row-clicked(i, false, extend);
+                              self.reveal(i);
+                          }
+
+                          // Opens the category list on the selected row, as a click on its category.
+                          function open-category() {
+                              if root.selected < 0 || root.selected >= root.rows.length {
+                                  return;
+                              }
+                              self.reveal(root.selected);
+                              root.picker-marked = root.rows[root.selected].marked && root.mark-count >= 2;
+                              if !root.picker-marked && root.rows[root.selected].split {
+                                  root.parts-start(root.selected);
+                                  return;
+                              }
+                              root.picker-x = cat-header.absolute-position.x;
+                              root.picker-cell-top = reg-list.absolute-position.y + root.selected * Theme.row-height + root.list-viewport-y + 6px;
+                              root.picker-cell-bottom = root.picker-cell-top + Theme.row-height - 12px;
+                              self.refocus = true;
+                              root.picker-opened();
+                              root.picker-open = true;
+                          }
+
                           key-pressed(event) => {
+                              if (event.text == Key.UpArrow || event.text == Key.DownArrow) && root.rows.length > 0 && !event.modifiers.control {
+                                  let up = event.text == Key.UpArrow;
+                                  // From the end of the range while several rows are picked.
+                                  let from = root.mark-count >= 2 && self.cursor >= 0 && self.cursor < root.rows.length ? self.cursor : root.selected;
+                                  if from < 0 || from >= root.rows.length {
+                                      self.move-to(up ? root.rows.length - 1 : 0, false);
+                                  } else {
+                                      self.move-to(max(0, min(root.rows.length - 1, from + (up ? -1 : 1))), event.modifiers.shift);
+                                  }
+                                  return accept;
+                              }
+                              if event.text == Key.Return && root.selected >= 0 {
+                                  self.open-category();
+                                  return accept;
+                              }
+                              if event.text == Key.Delete {
+                                  if root.mark-count >= 2 {
+                                      root.marked-delete-start();
+                                      return accept;
+                                  }
+                                  if root.selected >= 0 && root.selected < root.rows.length {
+                                      root.delete-start(root.selected);
+                                      return accept;
+                                  }
+                              }
                               if event.modifiers.control && (event.text == "v" || event.text == "V") && root.selected >= 0 {
                                   root.att-opened(root.selected);
                                   root.att-open = true;
@@ -766,6 +852,7 @@ export component AppWindow inherits Window {
 
                                 touch := TouchArea {
                                     clicked => {
+                                        reg-keys.cursor = i;
                                         root.row-clicked(i, with-ctrl, with-shift);
                                         reg-keys.focus();
                                     }
@@ -867,6 +954,7 @@ export component AppWindow inherits Window {
                                                         return;
                                                     }
                                                 }
+                                                reg-keys.refocus = true;
                                                 root.picker-x = cell.absolute-position.x;
                                                 root.picker-cell-top = cell.absolute-position.y + (cell.height - chip.height) / 2;
                                                 root.picker-cell-bottom = root.picker-cell-top + chip.height;
@@ -1049,7 +1137,7 @@ export component AppWindow inherits Window {
                                     Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.accent; }
                                 }
                                 Text {
-                                    text: "Ctrl+V attaches copied files or a screenshot to the selected transaction · the paperclip shows its attachments";
+                                    text: "↑ ↓ move · Enter sets the category · Ctrl+V attaches copied files or a screenshot · the paperclip shows attachments";
                                     font-size: Theme.font-sm;
                                     color: Theme.text-muted;
                                     vertical-alignment: center;
