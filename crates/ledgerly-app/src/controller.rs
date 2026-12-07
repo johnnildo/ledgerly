@@ -1049,7 +1049,7 @@ fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
                 Kind::Image => file.is_file().then(|| file.clone()),
                 Kind::Pdf => {
                     let cached = cached_pdf(a, &st.previews_dir, 160);
-                    if cached.is_none() && file.is_file() {
+                    if cached.is_none() && file.is_file() && !crate::preview::render_failed(a, &st.previews_dir, 160) {
                         to_render.push((*a).clone());
                     }
                     cached
