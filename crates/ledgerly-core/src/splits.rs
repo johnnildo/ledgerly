@@ -37,6 +37,7 @@ pub(crate) fn drop_parts(conn: &Connection, tx_id: &str) -> Result<usize> {
         |r| r.get(0),
     )?;
     ensure!(files == 0, "a part of this split has {files} attachment(s); remove them first");
+    conn.execute("DELETE FROM tx_labels WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)", params![tx_id])?;
     Ok(conn.execute("DELETE FROM transactions WHERE split_of = ?1", params![tx_id])?)
 }
 

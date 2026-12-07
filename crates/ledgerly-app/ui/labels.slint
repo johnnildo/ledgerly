@@ -1,0 +1,438 @@
+import { ListView, ScrollView, Switch } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Card, Divider, GhostButton, HeaderCell, Icon, InfoTip, InputField } from "widgets.slint";
+
+// One label in the picker: state 0 none of the rows have it, 1 some, 2 all.
+export struct LabelPick {
+    id: int,
+    name: string,
+    state: int,
+}
+
+// One line of the Labels report. depth 1 sits inside the label above it.
+export struct LabelLine {
+    id: int,
+    name: string,
+    depth: int,
+    dates: string,
+    rows: string,
+    total: string,
+    positive: bool,
+    // Left out of the budget.
+    excluded: bool,
+}
+
+// A category or a month of the selected label; share is 0..1 of the biggest.
+export struct LabelPart {
+    name: string,
+    amount: string,
+    share: float,
+    positive: bool,
+}
+
+export global LabelsUi {
+    // ---- The picker, opened on the Register ----
+    in-out property <bool> pick-open;
+    in-out property <length> pick-x;
+    in-out property <length> pick-y;
+    // "3 transactions" or the payee.
+    in property <string> pick-title;
+    in property <[LabelPick]> pick-rows;
+    // The name typed when no label has it: offered as a new one.
+    in property <string> pick-create;
+    in-out property <string> pick-filter;
+    // Opens the picker for the picked rows, or the selected one.
+    callback pick-start();
+    callback pick-filter-changed(string);
+    callback pick-toggle(int);
+    callback pick-create-clicked();
+    // Enter in the search box: the new label, or the only one listed.
+    callback pick-accept();
+
+    // ---- The Register filtered on a label ----
+    in property <string> reg-filter;
+    callback reg-filter-set(string);
+    callback reg-filter-clear();
+
+    // ---- The report ----
+    in property <string> subtitle;
+    in property <[LabelLine]> lines;
+    in-out property <int> selected: -1;
+    in property <string> d-name;
+    in property <string> d-dates;
+    in property <string> d-total;
+    in property <bool> d-positive;
+    in property <string> d-rows;
+    in property <bool> d-excluded;
+    in property <[LabelPart]> d-categories;
+    in property <[LabelPart]> d-months;
+    callback shown();
+    callback select(int);
+    callback show-in-register();
+    callback exclude-toggled(bool);
+
+    // ---- Rename and delete ----
+    in-out property <bool> dialog-open;
+    in-out property <string> edit-name;
+    in property <string> dialog-message;
+    in property <bool> delete-pending;
+    callback rename-start();
+    callback rename(string);
+    callback delete-start();
+    callback delete-confirm();
+    callback dialog-close();
+
+    // ---- The Budget, while labels are left out ----
+    in property <string> budget-excluded;
+    callback budget-include-all();
+}
+
+// A label on a register row; clicking it shows only that label's rows.
+export component LabelPill inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 18px;
+    width: min(t.preferred-width + 12px, 160px);
+    border-radius: 9px;
+    background: touch.has-hover ? Theme.accent.with-alpha(0.22) : Theme.accent-soft;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    t := Text {
+        x: 6px;
+        width: parent.width - 12px;
+        text: root.text;
+        font-size: Theme.font-xs;
+        font-weight: 550;
+        color: Theme.accent;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Put labels on rows or take them off: a search box that also names a new label, and the
+// labels with a check (on every row), a dash (on some) or nothing.
+export component LabelsPicker inherits Rectangle {
+    property <length> row-h: 32px;
+    property <int> extra: LabelsUi.pick-create != "" ? 1 : 0;
+    property <length> list-h: max(root.row-h, min((LabelsUi.pick-rows.length + root.extra) * root.row-h, 288px));
+
+    public function open() {
+        search.focus-input();
+    }
+
+    width: 320px;
+    height: layout.preferred-height;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #00000050;
+    TouchArea { }
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                LabelsUi.pick-open = false;
+                return accept;
+            }
+            reject
+        }
+        layout := VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Text {
+                text: "Labels · " + LabelsUi.pick-title;
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                color: Theme.text-muted;
+                overflow: elide;
+                height: 20px;
+                vertical-alignment: center;
+            }
+            search := InputField {
+                icon: Icons.tag;
+                placeholder: "Find or name a label";
+                text <=> LabelsUi.pick-filter;
+                edited(text) => { LabelsUi.pick-filter-changed(text); }
+                accepted => { LabelsUi.pick-accept(); }
+            }
+            if LabelsUi.pick-rows.length == 0 && LabelsUi.pick-create == "": Text {
+                height: root.row-h;
+                text: "Type a name for the first label.";
+                font-size: Theme.font-md;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if LabelsUi.pick-rows.length + root.extra > 0: ScrollView {
+                height: root.list-h;
+                VerticalLayout {
+                alignment: start;
+                if LabelsUi.pick-create != "": Rectangle {
+                    height: root.row-h;
+                    border-radius: Theme.radius-sm - 2px;
+                    background: create-touch.has-hover ? Theme.hover : Theme.accent-soft;
+                    create-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LabelsUi.pick-create-clicked(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { data: Icons.plus; color: Theme.accent; width: 14px; height: 14px; }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "New label \"" + LabelsUi.pick-create + "\"";
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+                for r in LabelsUi.pick-rows: Rectangle {
+                    height: root.row-h;
+                    border-radius: Theme.radius-sm - 2px;
+                    background: touch.has-hover ? Theme.hover : transparent;
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LabelsUi.pick-toggle(r.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                border-radius: 4px;
+                                border-width: 1.5px;
+                                border-color: r.state == 0 ? Theme.text-faint : Theme.accent;
+                                background: r.state == 2 ? Theme.accent : transparent;
+                                if r.state == 2: Icon { x: 2px; y: 2px; width: 12px; height: 12px; data: Icons.check; color: Theme.on-accent; }
+                                if r.state == 1: Rectangle { x: 4px; y: 7px; width: 8px; height: 2px; background: Theme.accent; }
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: r.name;
+                            font-size: Theme.font-md;
+                            font-weight: r.state == 2 ? 600 : 450;
+                            color: r.state == 0 ? Theme.text-muted : Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+                }
+            }
+            Text {
+                text: "Click to put on or take off · Enter · Esc to close";
+                font-size: Theme.font-xs;
+                color: Theme.text-faint;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+// The Budget's strip while labels are left out of its actuals.
+export component LeftOutBar inherits Rectangle {
+    height: 36px;
+    border-radius: Theme.radius-sm;
+    background: Theme.warning-soft;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 6px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { data: Icons.tag; width: 14px; height: 14px; color: Theme.warning; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "Left out: " + LabelsUi.budget-excluded;
+            font-size: Theme.font-sm;
+            font-weight: 600;
+            color: Theme.warning;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            InfoTip { text: "Spending under these labels is not counted in the budget's actuals, so years compare without one-off events. Change it on Reports → Labels."; }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton { text: "Count them"; clicked => { LabelsUi.budget-include-all(); } }
+        }
+    }
+}
+
+component PartList inherits VerticalLayout {
+    in property <string> title;
+    in property <[LabelPart]> parts;
+    spacing: 0px;
+    Text {
+        text: root.title;
+        font-size: Theme.font-xs;
+        font-weight: 600;
+        letter-spacing: 0.6px;
+        color: Theme.text-muted;
+        height: 26px;
+        vertical-alignment: center;
+    }
+    for p in root.parts: Rectangle {
+        height: 34px;
+        Rectangle {
+            x: 0;
+            y: parent.height - 7px;
+            height: 3px;
+            width: parent.width * p.share;
+            border-radius: 1.5px;
+            background: p.positive ? Theme.positive.with-alpha(0.5) : Theme.accent.with-alpha(0.45);
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { horizontal-stretch: 1; text: p.name; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; overflow: elide; }
+            Text { text: p.amount; font-size: Theme.font-md; font-weight: 600; color: p.positive ? Theme.positive : Theme.text; vertical-alignment: center; horizontal-alignment: right; }
+        }
+    }
+}
+
+// Reports → Labels: every label with its dates, rows and total; the one picked, by category
+// and by month.
+export component LabelsReport inherits HorizontalLayout {
+    spacing: 14px;
+
+    Card {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-alt;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+                    HeaderCell { horizontal-stretch: 1; text: "LABEL"; }
+                    HeaderCell { width: 190px; text: "DATES"; }
+                    HeaderCell { width: 60px; text: "ROWS"; align: right; }
+                    HeaderCell { width: 110px; text: "TOTAL"; align: right; }
+                }
+            }
+            Divider { }
+            if LabelsUi.lines.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Text {
+                    text: "No labels yet. On the Register, pick the transactions of a trip or an event and press L.";
+                    font-size: Theme.font-md;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if LabelsUi.lines.length > 0: ListView {
+                vertical-stretch: 1;
+                for l in LabelsUi.lines: Rectangle {
+                    height: 42px;
+                    background: l.id == LabelsUi.selected ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LabelsUi.select(l.id); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 18px + l.depth * 22px;
+                        padding-right: 18px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            if l.depth > 0: Text { text: "↳"; font-size: Theme.font-md; color: Theme.text-faint; vertical-alignment: center; }
+                            Text {
+                                text: l.name;
+                                font-size: Theme.font-md;
+                                font-weight: l.depth == 0 ? 600 : 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 0;
+                            }
+                            if l.excluded: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 18px;
+                                    width: out.preferred-width + 12px;
+                                    border-radius: 9px;
+                                    background: Theme.warning-soft;
+                                    out := Text { text: "left out of the budget"; font-size: Theme.font-xs; color: Theme.warning; vertical-alignment: center; horizontal-alignment: center; }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { width: 190px; text: l.dates; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                        Text { width: 60px; text: l.rows; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; horizontal-alignment: right; }
+                        Text { width: 110px; text: l.total; font-size: Theme.font-md; font-weight: 650; color: l.positive ? Theme.positive : Theme.text; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; opacity: 0.5; }
+                }
+            }
+        }
+    }
+
+    Card {
+        width: 380px;
+        if LabelsUi.selected < 0: VerticalLayout {
+            alignment: center;
+            Text { text: "Pick a label to see where its money went."; font-size: Theme.font-md; color: Theme.text-muted; horizontal-alignment: center; wrap: word-wrap; }
+        }
+        if LabelsUi.selected >= 0: VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 3px;
+                Text { text: LabelsUi.d-name; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; overflow: elide; }
+                Text { text: LabelsUi.d-dates + " · " + LabelsUi.d-rows; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+            }
+            Text { text: LabelsUi.d-total; font-size: Theme.font-stat; font-weight: 700; color: LabelsUi.d-positive ? Theme.positive : Theme.text; }
+            HorizontalLayout {
+                spacing: 8px;
+                GhostButton { text: "Show in Register"; clicked => { LabelsUi.show-in-register(); } }
+                GhostButton { text: "Rename…"; clicked => { LabelsUi.rename-start(); } }
+                GhostButton { text: "Delete…"; clicked => { LabelsUi.delete-start(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Leave out of the budget"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; }
+                InfoTip { text: "The budget stops counting these transactions, so a year compares with others without this event. Its categories keep them everywhere else."; }
+                Rectangle { horizontal-stretch: 1; }
+                Switch {
+                    checked: LabelsUi.d-excluded;
+                    toggled => { LabelsUi.exclude-toggled(self.checked); }
+                }
+            }
+            Divider { }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    PartList { title: "BY CATEGORY"; parts: LabelsUi.d-categories; }
+                    if LabelsUi.d-months.length > 1: PartList { title: "BY MONTH"; parts: LabelsUi.d-months; }
+                }
+            }
+        }
+    }
+}

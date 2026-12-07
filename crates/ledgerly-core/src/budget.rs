@@ -407,6 +407,8 @@ pub struct BudgetData {
     pub notes: HashMap<(Month, i64), String>,
     pub bills: Vec<Bill>,
     pub ordering: crate::order::Ordering,
+    /// Labels whose transactions are left out of `actuals`, by name.
+    pub excluded: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1138,16 +1140,20 @@ impl Db {
             notes.insert((month(m)?, id), text);
         }
         let mut actuals = HashMap::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT substr(date, 1, 7), COALESCE(category_id, 0), SUM(amount_cents) FROM transactions GROUP BY 1, 2",
-        )?;
+        let leave_out = self.excluded_condition()?;
+        let filter = if leave_out.is_empty() { String::new() } else { format!("WHERE {leave_out}") };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT substr(t.date, 1, 7), COALESCE(t.category_id, 0), SUM(t.amount_cents) FROM transactions t {filter} GROUP BY 1, 2",
+        ))?;
         for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (m, id, cents) = r?;
             if !off.contains(&id) && cents != 0 {
                 actuals.insert((month(m)?, id), cents);
             }
         }
-        Ok(BudgetData { categories, plans, year_plans, actuals, notes, bills: self.bills()?, ordering: self.ordering()? })
+        let left_out: HashSet<i64> = self.excluded_labels()?.into_iter().collect();
+        let excluded = self.labels()?.into_iter().filter(|l| left_out.contains(&l.id)).map(|l| l.name).collect();
+        Ok(BudgetData { categories, plans, year_plans, actuals, notes, bills: self.bills()?, ordering: self.ordering()?, excluded })
     }
 }
 

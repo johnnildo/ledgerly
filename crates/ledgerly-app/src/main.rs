@@ -16,6 +16,7 @@ mod controller;
 mod demo;
 mod dropped;
 mod headless;
+mod labels_ui;
 mod notice;
 mod parts_ui;
 mod picker;

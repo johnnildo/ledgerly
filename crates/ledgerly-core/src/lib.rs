@@ -6,6 +6,7 @@ pub mod db;
 pub mod dropbox;
 pub mod ids;
 pub mod import;
+pub mod labels;
 pub mod money;
 pub mod order;
 pub mod paths;
