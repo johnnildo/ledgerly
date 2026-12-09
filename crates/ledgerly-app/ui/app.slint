@@ -39,8 +39,9 @@ export struct TxRow {
     origin: int,
     // Picked with Ctrl or Shift, for acting on several rows at once.
     marked: bool,
-    // Its labels by name, a split part's parent's included.
+    // Its labels by name, a split part's parent's included; their ids alongside, for the colour.
     labels: [string],
+    label-ids: [int],
 }
 
 // One line of the Split dialog; the amount has no sign.
@@ -289,6 +290,8 @@ export component AppWindow inherits Window {
     in-out property <string> reg-search;
     callback att-delete(int);
     out property <length> probe-attach-x: att-header.absolute-position.x + att-header.width / 2;
+    // The middle of a row's tag button: the end of the description column.
+    out property <length> probe-tag-x: acc-header.absolute-position.x - root.gap - 12px;
     // Where the X of the register search box is (it sits 22px in from the box's right edge).
     out property <length> probe-search-clear-x: reg-search-box.absolute-position.x + reg-search-box.width - 22px;
     out property <length> probe-search-clear-y: reg-search-box.absolute-position.y + reg-search-box.height / 2;
@@ -797,7 +800,7 @@ export component AppWindow inherits Window {
                                     spacing: root.gap;
                                     HeaderCell { width: root.w-date; text: "DATE"; column: 0; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
                                     HeaderCell { horizontal-stretch: 1; text: "DESCRIPTION"; column: 2; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
-                                    HeaderCell { width: root.w-account; text: "ACCOUNT"; column: 1; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
+                                    acc-header := HeaderCell { width: root.w-account; text: "ACCOUNT"; column: 1; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
                                     cat-header := HeaderCell { width: root.w-category; text: "CATEGORY"; column: 3; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
                                     HeaderCell { width: root.w-amount; text: "AMOUNT"; column: 5; align: right; sort-column: root.sort-column; sort-ascending: root.sort-ascending; clicked(c) => { root.sort-by(c); } }
                                     att-header := Rectangle { width: 32px; }
@@ -962,8 +965,12 @@ export component AppWindow inherits Window {
                                             color: Theme.text-muted;
                                             vertical-alignment: center;
                                         }
+                                        desc := Rectangle {
+                                        horizontal-stretch: 1;
                                         VerticalLayout {
-                                            horizontal-stretch: 1;
+                                            width: parent.width - 28px;
+                                            height: parent.height;
+                                            x: 0;
                                             alignment: center;
                                             spacing: 2px;
                                             HorizontalLayout {
@@ -1002,7 +1009,7 @@ export component AppWindow inherits Window {
                                                     x: 0;
                                                     width: max(parent.width, self.preferred-width);
                                                     spacing: 4px;
-                                                    for l in row.labels: LabelPill { text: l; clicked => { LabelsUi.reg-filter-set(l); } }
+                                                    for l[k] in row.labels: LabelPill { text: l; tint: LabelsUi.tint(row.label-ids[k]); clicked => { LabelsUi.reg-filter-set(l); } }
                                                     Text {
                                                         horizontal-stretch: 1;
                                                         text: row.memo;
@@ -1013,6 +1020,39 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
                                             }
+                                        }
+                                        // Labels for this row, or for all the picked rows when it is one of them.
+                                        tag := Rectangle {
+                                            x: parent.width - self.width;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 24px;
+                                            height: 24px;
+                                            border-radius: 6px;
+                                            property <bool> shown: touch.has-hover || tag-touch.has-hover || i == root.selected || row.marked;
+                                            opacity: self.shown ? 1 : 0;
+                                            background: tag-touch.has-hover ? Theme.surface-alt : transparent;
+                                            tag-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if !(row.marked && root.mark-count >= 2) {
+                                                        reg-keys.cursor = i;
+                                                        root.row-clicked(i, false, false);
+                                                    }
+                                                    reg-keys.refocus = true;
+                                                    LabelsUi.pick-x = tag.absolute-position.x;
+                                                    LabelsUi.pick-y = tag.absolute-position.y + tag.height;
+                                                    LabelsUi.pick-start();
+                                                }
+                                            }
+                                            Icon {
+                                                x: 5px;
+                                                y: 5px;
+                                                width: 14px;
+                                                height: 14px;
+                                                data: Icons.tag;
+                                                color: tag-touch.has-hover ? Theme.accent : Theme.text-faint;
+                                            }
+                                        }
                                         }
                                         HorizontalLayout {
                                             width: root.w-account;

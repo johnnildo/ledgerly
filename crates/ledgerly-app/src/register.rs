@@ -91,8 +91,9 @@ impl Entry {
         if let Some(p) = splits.parent.get(&tx.id) {
             ids.extend(labels.on.get(p).into_iter().flatten().filter(|l| !ids.contains(l)).copied().collect::<Vec<_>>());
         }
-        let mut names: Vec<String> = ids.iter().filter_map(|l| labels.names.get(l).cloned()).collect();
-        names.sort_unstable_by_key(|n| n.to_lowercase());
+        let mut named: Vec<(i64, String)> = ids.iter().filter_map(|l| labels.names.get(l).map(|n| (*l, n.clone()))).collect();
+        named.sort_unstable_by_key(|(_, n)| n.to_lowercase());
+        let names: Vec<String> = named.iter().map(|(_, n)| n.clone()).collect();
         let row = TxRow {
             date: pretty_date(&tx.date).into(),
             account: tx.account.as_str().into(),
@@ -112,6 +113,7 @@ impl Entry {
             origin: if tx.source == ledgerly_core::transfers::MANUAL { 1 } else if tx.edited { 2 } else { 0 },
             marked: false,
             labels: slint::ModelRc::new(VecModel::from(names.iter().map(slint::SharedString::from).collect::<Vec<_>>())),
+            label_ids: slint::ModelRc::new(VecModel::from(named.iter().map(|(id, _)| *id as i32).collect::<Vec<_>>())),
         };
         let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account, names.join("\u{1f}")).to_lowercase();
         Self { tx, row, haystack, label_ids: ids }
