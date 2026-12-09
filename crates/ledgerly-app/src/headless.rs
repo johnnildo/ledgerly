@@ -772,6 +772,36 @@ pub fn run(dir: &Path) -> Result<()> {
     lab.invoke_reg_filter_clear();
     ensure!(lab.get_reg_filter() == "" && state.borrow().register.model_len() == state.borrow().register.transactions().count(), "every row again");
 
+    // The tag button at a row's end: on one of the picked rows it labels them all; on another
+    // row, just that one.
+    app.set_list_viewport_y(0.0);
+    let row_y = |i: usize| app.get_probe_row_y() + i as f32 * crate::controller::REGISTER_ROW_HEIGHT;
+    app.invoke_marks_clear();
+    app.invoke_row_clicked(0, false, false);
+    app.invoke_row_clicked(1, true, false);
+    let (id0, id1) = (reg(0).context("row 0")?.id, reg(1).context("row 1")?.id);
+    click(&window, app.get_probe_tag_x(), row_y(1));
+    ensure!(lab.get_pick_open() && lab.get_pick_title() == "2 transactions", "the tag on a picked row should label both: {:?}", lab.get_pick_title());
+    let trip = lab.get_pick_rows().iter().find(|r| r.name == "Coast trip").context("no Coast trip label")?;
+    lab.invoke_pick_toggle(trip.id);
+    lab.set_pick_open(false);
+    let labelled = |id: &str| state.borrow().register.own_labels(id).contains(&(trip.id as i64));
+    ensure!(labelled(&id0) && labelled(&id1), "both picked rows get the label");
+    let row = app.get_rows().row_data(0).context("row 0")?;
+    ensure!(row.labels.row_count() == row.label_ids.row_count() && row.label_ids.iter().any(|i| i == trip.id), "each pill knows its label, for the colour");
+    window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(app.get_probe_tag_x(), row_y(1)) });
+    println!("39e the tag button labels the picked rows | render {}", ms(shot("39e-register-tag-button.png")?));
+    // Again on the same rows takes it off both (the checks below count the demo's labels).
+    click(&window, app.get_probe_tag_x(), row_y(0));
+    lab.invoke_pick_toggle(trip.id);
+    lab.set_pick_open(false);
+    ensure!(!labelled(&id0) && !labelled(&id1), "the second click takes the label off both");
+    click(&window, app.get_probe_tag_x(), row_y(3));
+    let third = reg(3).context("row 3")?;
+    ensure!(app.get_mark_count() == 0 && app.get_selected() == 3 && lab.get_pick_title() == third.payee.as_str(), "the tag on another row is for that row only: {:?}", lab.get_pick_title());
+    lab.set_pick_open(false);
+    app.invoke_marks_clear();
+
     // Reports → Labels.
     app.set_page(8);
     app.invoke_page_shown(8);

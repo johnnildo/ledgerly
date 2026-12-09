@@ -31,6 +31,10 @@ export struct LabelPart {
 }
 
 export global LabelsUi {
+    // Each label's colour, by id: the same on the Register's rows, in the picker and the report.
+    public pure function tint(id: int) -> color {
+        return Theme.chips[Math.mod(max(id, 1) - 1, Theme.chips.length)];
+    }
     // ---- The picker, opened on the Register ----
     in-out property <bool> pick-open;
     in-out property <length> pick-x;
@@ -90,11 +94,12 @@ export global LabelsUi {
 // A label on a register row; clicking it shows only that label's rows.
 export component LabelPill inherits Rectangle {
     in property <string> text;
+    in property <color> tint: Theme.accent;
     callback clicked;
     height: 18px;
     width: min(t.preferred-width + 12px, 160px);
     border-radius: 9px;
-    background: touch.has-hover ? Theme.accent.with-alpha(0.22) : Theme.accent-soft;
+    background: root.tint.with-alpha(touch.has-hover ? 0.28 : 0.16);
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -105,7 +110,7 @@ export component LabelPill inherits Rectangle {
         text: root.text;
         font-size: Theme.font-xs;
         font-weight: 550;
-        color: Theme.accent;
+        color: root.tint;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -223,6 +228,10 @@ export component LabelsPicker inherits Rectangle {
                                 if r.state == 2: Icon { x: 2px; y: 2px; width: 12px; height: 12px; data: Icons.check; color: Theme.on-accent; }
                                 if r.state == 1: Rectangle { x: 4px; y: 7px; width: 8px; height: 2px; background: Theme.accent; }
                             }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: LabelsUi.tint(r.id); }
                         }
                         Text {
                             horizontal-stretch: 1;
@@ -361,6 +370,10 @@ export component LabelsReport inherits HorizontalLayout {
                             horizontal-stretch: 1;
                             spacing: 8px;
                             if l.depth > 0: Text { text: "↳"; font-size: Theme.font-md; color: Theme.text-faint; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: LabelsUi.tint(l.id); }
+                            }
                             Text {
                                 text: l.name;
                                 font-size: Theme.font-md;

@@ -982,7 +982,7 @@ fn attach_files(st: &mut AppState, paths: &[PathBuf]) -> String {
 }
 
 /// Register row height in logical pixels (Theme.row-height), to scroll a row into view.
-const REGISTER_ROW_HEIGHT: f32 = 50.0;
+pub const REGISTER_ROW_HEIGHT: f32 = 50.0;
 
 /// Shows attachment `id` in the preview (the panel and the Attachments page share it); -1 clears it.
 fn set_preview(app: &AppWindow, st: &AppState, id: i64) {
