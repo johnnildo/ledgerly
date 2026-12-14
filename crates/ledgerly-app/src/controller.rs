@@ -2643,6 +2643,17 @@ fn wire_reports(app: &AppWindow, state: &Shared) {
         reports::push(&app, &st.reports);
     });
     let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_line_toggled(move |l| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        if let Some(shown) = st.reports.lines.get_mut(l.max(0) as usize) {
+            *shown = !*shown;
+        }
+        let _ = reports::save_prefs(&st.db, &st.reports);
+        reports::push(&app, &st.reports);
+    });
+    let (weak, s) = (app.as_weak(), state.clone());
     ui.on_month_picked(move |i| {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();

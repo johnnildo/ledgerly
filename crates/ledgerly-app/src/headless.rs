@@ -1395,6 +1395,9 @@ pub fn run(dir: &Path) -> Result<()> {
     // Earlier steps may have saved Reports choices; start from the defaults.
     state.borrow().db.set_setting("reports.range", "1")?;
     state.borrow().db.set_setting("reports.groups", "liquid,investments")?;
+    state.borrow().db.set_setting("reports.lines", "liquid,investments,net")?;
+    // The Labels step left the page on Labels.
+    app.global::<ReportsUi>().set_report(0);
     app.set_page(8);
     app.invoke_page_shown(8);
     // An event lets the page's change handlers run, as the event loop would: the chart then
@@ -1419,6 +1422,18 @@ pub fn run(dir: &Path) -> Result<()> {
     rep.invoke_group_toggled(1);
     rep.invoke_group_toggled(2);
     let net_now = stat(0);
+    // Hiding lines leaves the total: the net worth line alone, then no line for it either.
+    rep.invoke_line_toggled(0);
+    rep.invoke_line_toggled(1);
+    ensure!(stat(0) == net_now && rep.get_total_name() == "Net worth", "hiding lines changed the total: {} vs {net_now}", stat(0));
+    ensure!(rep.get_liquid_line() == "M0 0" && rep.get_investments_line() == "M0 0" && rep.get_net_line() != "M0 0", "the net worth line should be drawn alone");
+    ensure!(state.borrow().db.setting("reports.lines")?.as_deref() == Some("net"), "the lines shown were not remembered");
+    println!("   net worth line alone | render {}", ms(shot("36b2-net-worth-line.png")?));
+    rep.invoke_line_toggled(3);
+    ensure!(rep.get_net_line() == "M0 0" && stat(0) == net_now, "hiding the net worth line should keep its tile");
+    rep.invoke_line_toggled(0);
+    rep.invoke_line_toggled(1);
+    rep.invoke_line_toggled(3);
     // The total is the latest month's, so the account left out needs a balance then too (on the
     // first of a month the settle-up can bring Casey to $0).
     rep.invoke_month_picked(35);
