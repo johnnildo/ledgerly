@@ -56,6 +56,10 @@ export global ReportsUi {
     in-out property <int> range: 1;
     // Liquid, Investments, RESP: which groups are in the total.
     in property <[bool]> groups-on: [true, true, false];
+    // The lines drawn: Liquid, Investments, RESP, then the total. Hiding one leaves the total.
+    in property <[bool]> lines-on: [true, true, false, true];
+    // "Net worth" when Liquid and Investments are both in the total, else "Total".
+    in property <string> total-name: "Net worth";
     // "Liquid + Investments".
     in property <string> total-label;
     in property <string> subtitle;
@@ -80,24 +84,14 @@ export global ReportsUi {
     in property <string> message;
     callback range-changed(int);
     callback group-toggled(int);
+    callback line-toggled(int);
     callback month-picked(int);
     callback group-changed(string, int);
     callback account-counted(string, bool);
     callback plot-resized(float, float);
 }
 
-component LegendDot inherits HorizontalLayout {
-    in property <color> color;
-    in property <string> text;
-    spacing: 6px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle { width: 10px; height: 10px; border-radius: 5px; background: root.color; }
-    }
-    Text { text: root.text; font-size: Theme.font-sm; color: Theme.text-muted; vertical-alignment: center; }
-}
-
-// A group in the legend that switches it in or out of the total.
+// A line in the legend that shows or hides it on the chart.
 component GroupChip inherits Rectangle {
     in property <color> dot;
     in property <string> text;
@@ -286,7 +280,7 @@ component NetWorthChart inherits Rectangle {
         height: root.ph;
         background: Theme.text-faint;
     }
-    if root.hover >= 0: Rectangle {
+    if root.hover >= 0 && ReportsUi.lines-on[3]: Rectangle {
         x: root.pad-left + ReportsUi.points[root.hover].x * root.pw - 5px;
         y: root.pad-top + ReportsUi.points[root.hover].net-y * root.ph - 5px;
         width: 10px;
@@ -312,7 +306,7 @@ component NetWorthChart inherits Rectangle {
             padding: 12px;
             spacing: 5px;
             Text { text: ReportsUi.points[root.hover].label; font-size: Theme.font-sm; font-weight: 700; color: Theme.text; }
-            TipLine { color: Theme.accent; label: ReportsUi.total-label; value: ReportsUi.points[root.hover].net; }
+            TipLine { color: Theme.accent; label: ReportsUi.total-name; value: ReportsUi.points[root.hover].net; }
             TipLine { color: root.liquid-color; label: "Liquid"; value: ReportsUi.points[root.hover].liquid; }
             TipLine { color: root.investments-color; label: "Investments"; value: ReportsUi.points[root.hover].investments; }
             TipLine { color: root.resp-color; label: "RESP"; value: ReportsUi.points[root.hover].resp; }
@@ -407,11 +401,17 @@ export component ReportsPage inherits VerticalLayout {
                         spacing: 8px;
                         HorizontalLayout {
                             spacing: 8px;
-                            GroupChip { dot: root.liquid-color; text: "Liquid"; on: ReportsUi.groups-on[0]; clicked => { ReportsUi.group-toggled(0); } }
-                            GroupChip { dot: root.investments-color; text: "Investments"; on: ReportsUi.groups-on[1]; clicked => { ReportsUi.group-toggled(1); } }
-                            GroupChip { dot: root.resp-color; text: "RESP"; on: ReportsUi.groups-on[2]; clicked => { ReportsUi.group-toggled(2); } }
+                            GroupChip { dot: Theme.accent; text: ReportsUi.total-name; on: ReportsUi.lines-on[3]; clicked => { ReportsUi.line-toggled(3); } }
+                            GroupChip { dot: root.liquid-color; text: "Liquid"; on: ReportsUi.lines-on[0]; clicked => { ReportsUi.line-toggled(0); } }
+                            GroupChip { dot: root.investments-color; text: "Investments"; on: ReportsUi.lines-on[1]; clicked => { ReportsUi.line-toggled(1); } }
+                            GroupChip { dot: root.resp-color; text: "RESP"; on: ReportsUi.lines-on[2]; clicked => { ReportsUi.line-toggled(2); } }
                             Rectangle { horizontal-stretch: 1; }
-                            LegendDot { color: Theme.accent; text: "Total: " + ReportsUi.total-label; }
+                            Text {
+                                text: ReportsUi.total-name + ": " + ReportsUi.total-label;
+                                font-size: Theme.font-sm;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
                         }
                         chart := NetWorthChart {
                             vertical-stretch: 1;
@@ -444,12 +444,17 @@ export component ReportsPage inherits VerticalLayout {
                                 height: a.kind == 1 ? 38px : 44px;
                                 background: a.kind == 1 ? Theme.surface-alt : transparent;
                                 HorizontalLayout {
-                                    padding-left: a.kind == 1 ? 16px : 8px;
+                                    padding-left: 8px;
                                     padding-right: 16px;
                                     spacing: 8px;
                                     if a.kind == 0: CheckBox {
                                         checked: a.counted;
                                         toggled => { ReportsUi.account-counted(a.name, self.checked); }
+                                    }
+                                    // A group's box: in or out of the total.
+                                    if a.kind == 1: CheckBox {
+                                        checked: a.counted;
+                                        toggled => { ReportsUi.group-toggled(a.group); }
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
