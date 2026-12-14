@@ -292,6 +292,7 @@ export component AppWindow inherits Window {
     out property <length> probe-attach-x: att-header.absolute-position.x + att-header.width / 2;
     // The middle of a row's tag button: the end of the description column.
     out property <length> probe-tag-x: acc-header.absolute-position.x - root.gap - 12px;
+    out property <length> probe-flow-y: cashflow-page.list-y;
     // Where the X of the register search box is (it sits 22px in from the box's right edge).
     out property <length> probe-search-clear-x: reg-search-box.absolute-position.x + reg-search-box.width - 22px;
     out property <length> probe-search-clear-y: reg-search-box.absolute-position.y + reg-search-box.height / 2;
@@ -1506,7 +1507,7 @@ export component AppWindow inherits Window {
                 }
 
                 // ---- Cashflow ----
-                CashflowPage {
+                cashflow-page := CashflowPage {
                     visible: root.page == 6;
                     width: 100%;
                     height: 100%;

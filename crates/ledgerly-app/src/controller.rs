@@ -1929,6 +1929,44 @@ fn push_cashflow(app: &AppWindow, st: &mut AppState) {
     ui.set_message(if stale { format!("{account}'s transactions run to {}: the balance today may be out of date.", crate::register::pretty_date(last)).into() } else { "".into() });
 }
 
+/// Sets bill `id`'s amount on `due` from what was typed (an amount without a sign gets `sign`),
+/// or with None goes back to its usual amount; then Cashflow, Bills and the coming-up line follow.
+fn set_bill_amount(app: &AppWindow, st: &mut AppState, id: i32, due: &str, typed: Option<(&str, i32)>) {
+    let ui = app.global::<CashflowUi>();
+    let result = (|| -> anyhow::Result<String> {
+        let date = chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d")?;
+        let bill = st.budget.data.bills.iter().find(|b| b.id == i64::from(id)).ok_or_else(|| anyhow::anyhow!("that bill is gone"))?;
+        let name = bill.name.clone();
+        let cents = match typed {
+            None => None,
+            Some((text, sign)) => {
+                let t = text.trim();
+                anyhow::ensure!(!t.is_empty(), "type an amount (0 for nothing to pay)");
+                let c = ledgerly_core::money::parse_cents(t)?;
+                let explicit = t.starts_with('-') || t.starts_with('+') || t.starts_with('(');
+                Some(if explicit { c } else { c.abs() * i64::from(sign.signum()) })
+            }
+        };
+        st.db.set_bill_amount(i64::from(id), date, cents)?;
+        let when = date.format("%-d %b");
+        Ok(match cents {
+            None => format!("{name} on {when}: back to the usual amount."),
+            Some(0) => format!("{name} on {when}: nothing to pay."),
+            Some(c) => format!("{name} on {when}: {}.", money(c)),
+        })
+    })();
+    match result.and_then(|m| st.db.budget_data().map(|d| (m, d))) {
+        Ok((m, d)) => {
+            st.budget.data = d;
+            push_cashflow(app, st);
+            push_bills(app, st);
+            push_upcoming(app, st);
+            crate::notice::show(app, m.into());
+        }
+        Err(e) => ui.set_message(logged(format!("{e:#}")).into()),
+    }
+}
+
 fn wire_cashflow(app: &AppWindow, state: &Shared) {
     let ui = app.global::<CashflowUi>();
 
@@ -1950,6 +1988,20 @@ fn wire_cashflow(app: &AppWindow, state: &Shared) {
         let st = &mut *guard;
         st.cashflow_horizon = i.max(0) as usize;
         push_cashflow(&app, st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_set_amount(move |bill, due, text, sign| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        set_bill_amount(&app, &mut guard, bill, &due, Some((&text, sign)));
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_clear_amount(move |bill, due| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        set_bill_amount(&app, &mut guard, bill, &due, None);
     });
 
     let (weak, s) = (app.as_weak(), state.clone());

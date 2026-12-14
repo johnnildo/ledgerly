@@ -77,14 +77,19 @@ pub fn rows(start: i64, flows: &[Flow], bills: &[Bill], min: Option<i64>, today:
             month = Some(m.0);
         }
         let b = &bills[f.bill];
+        let usual = if b.is_settle_up() || b.is_card() { "the estimate".to_string() } else { money(b.amount_cents) };
         let detail = match (&f.settle, &f.statement) {
             (Some(e), _) => settle_detail(b, e),
             (_, Some(e)) => statement_detail(e),
+            _ if f.custom && f.amount == 0 => format!("Nothing to pay this time · usually {usual}"),
+            _ if f.custom => format!("Amount set for {} · usually {usual}", f.due.format("%-d %b")),
             _ => {
                 let what = if b.category.is_empty() { b.describe() } else { format!("{} · {}", b.describe(), b.category) };
                 what
             }
         };
+        // Which way the money goes, for an amount typed without a sign.
+        let sign = [f.amount.signum(), b.amount_cents.signum(), -1].into_iter().find(|s| *s != 0).unwrap_or(-1);
         out.push(FlowRow {
             kind: 0,
             bill_id: b.id as i32,
@@ -95,6 +100,12 @@ pub fn rows(start: i64, flows: &[Flow], bills: &[Bill], min: Option<i64>, today:
             positive: f.amount > 0,
             estimated: f.estimated(),
             late: if f.late { format!("not seen · due {}", f.due.format("%-d %b")).into() } else { "".into() },
+            due: f.due.format("%Y-%m-%d").to_string().into(),
+            due_label: f.due.format("%-d %b").to_string().into(),
+            custom: f.custom,
+            usual: usual.into(),
+            sign: sign as i32,
+            typed: if f.estimated() || f.amount == 0 { "".into() } else { ledgerly_core::money::format_cents(f.amount.abs()).into() },
             balance: balance(f.balance).into(),
             below: below(f.balance),
         });

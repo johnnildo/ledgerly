@@ -207,6 +207,14 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (tx_id, label_id)
      );
      CREATE INDEX tx_labels_label ON tx_labels(label_id);",
+    // 20: a bill's amount set by hand for one of its dates (an e-bill that came in lower, a
+    // month with nothing to pay); 0 means nothing is due that time.
+    "CREATE TABLE bill_amounts (
+         bill_id      INTEGER NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
+         due          TEXT NOT NULL,
+         amount_cents INTEGER NOT NULL,
+         PRIMARY KEY (bill_id, due)
+     );",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
