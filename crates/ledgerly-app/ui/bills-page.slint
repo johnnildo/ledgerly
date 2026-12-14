@@ -144,16 +144,6 @@ export component BillsPage inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: center;
-            InputField {
-                width: 260px;
-                icon: Icons.search;
-                placeholder: "Find a bill";
-                text <=> BillsUi.filter;
-                edited(text) => { BillsUi.filter-changed(text); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
             PrimaryButton { text: "New bill"; icon: Icons.plus; clicked => { BillsUi.edit(-1); } }
         }
     }
@@ -168,6 +158,18 @@ export component BillsPage inherits VerticalLayout {
     Card {
         vertical-stretch: 1;
         VerticalLayout {
+            // The search, as on the Register, Categories and Attachments.
+            HorizontalLayout {
+                padding: 14px;
+                InputField {
+                    horizontal-stretch: 1;
+                    icon: Icons.search;
+                    placeholder: "Search name, account, category or schedule";
+                    text <=> BillsUi.filter;
+                    edited(text) => { BillsUi.filter-changed(text); }
+                }
+            }
+            Divider { }
             Rectangle {
                 height: 38px;
                 background: Theme.surface-alt;
