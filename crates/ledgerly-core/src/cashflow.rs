@@ -99,8 +99,8 @@ pub fn estimate_settle(bill: &Bill, due: NaiveDate, bills: &[Bill], txs: &[Tx], 
         .collect();
     let fixed_items: Vec<(String, NaiveDate, i64)> = dues
         .iter()
-        .filter(|x| x.date > prev && x.date <= due && !matches!(x.status, Status::Paid { .. }))
-        .map(|x| (fixed[x.bill].name.clone(), x.date, fixed[x.bill].amount_cents))
+        .filter(|x| x.date > prev && x.date <= due && !matches!(x.status, Status::Paid { .. } | Status::NothingDue))
+        .map(|x| (fixed[x.bill].name.clone(), x.date, fixed[x.bill].amount_on(x.date)))
         .collect();
 
     let balance: i64 = if current { mine.iter().map(|t| t.amount_cents).sum() } else { 0 };
@@ -200,8 +200,8 @@ pub fn estimate_statement(bill: &Bill, pay: NaiveDate, bills: &[Bill], txs: &[Tx
         .collect();
     let to_come_bills: Vec<(String, NaiveDate, i64)> = dues
         .iter()
-        .filter(|x| x.date > opened && x.date <= closing && !matches!(x.status, Status::Paid { .. }))
-        .map(|x| (fixed[x.bill].name.clone(), x.date, -fixed[x.bill].amount_cents))
+        .filter(|x| x.date > opened && x.date <= closing && !matches!(x.status, Status::Paid { .. } | Status::NothingDue))
+        .map(|x| (fixed[x.bill].name.clone(), x.date, -fixed[x.bill].amount_on(x.date)))
         .collect();
     let charges = |after: NaiveDate, upto: NaiveDate, everyday_only: bool| -> i64 {
         -card
@@ -250,6 +250,8 @@ pub struct Flow {
     pub balance: i64,
     pub settle: Option<SettleEstimate>,
     pub statement: Option<StatementEstimate>,
+    /// Its amount for this date was set by hand (see Bill::amounts): no estimate is made.
+    pub custom: bool,
 }
 
 impl Flow {
@@ -282,6 +284,10 @@ pub fn cashflow(
         .filter(|x| !matches!(x.status, Status::Paid { .. }))
         .map(|x| {
             let b = &mine[x.bill];
+            if let Some(&amount) = b.amounts.get(&x.date) {
+                let late = amount != 0 && x.date < today;
+                return Flow { date: x.date.max(today), due: x.date, bill: picked[x.bill], amount, late, balance: 0, settle: None, statement: None, custom: true };
+            }
             let settle = b.is_settle_up().then(|| {
                 let cats = b.settles_id.and_then(|id| shared.get(&id)).map_or(&[][..], |v| v.as_slice());
                 estimate_settle(b, x.date, bills, txs, cats, today)
@@ -292,7 +298,7 @@ pub fn cashflow(
                 (_, Some(e)) => -e.total,
                 _ => b.amount_cents,
             };
-            Flow { date: x.date.max(today), due: x.date, bill: picked[x.bill], amount, late: x.date < today, balance: 0, settle, statement }
+            Flow { date: x.date.max(today), due: x.date, bill: picked[x.bill], amount, late: x.date < today, balance: 0, settle, statement, custom: false }
         })
         .collect();
     // Within a day, money coming in first: a paycheque lands before the card payment it covers.
@@ -420,6 +426,7 @@ mod tests {
             card: String::new(),
             card_id: None,
             closing_day: None,
+            amounts: Default::default(),
         }
     }
 
@@ -528,6 +535,21 @@ mod tests {
         assert_eq!(open.bills, [("Netflix".to_string(), d("2026-11-20"), 2_000)]);
         assert_eq!(open.to_come, 25 * 3_000, "30 a day for the 25 days left");
         assert_eq!(open.total, 15_000 + 2_000 + 75_000);
+    }
+
+    #[test]
+    fn an_amount_set_by_hand_replaces_the_bill_or_the_estimate() {
+        let (mut bills, txs) = data();
+        // The settle-up's 30 Nov estimate replaced by what was agreed; 1 Dec's mortgage skipped.
+        bills[0].amounts.insert(d("2026-11-30"), 50_000);
+        bills[2].amounts.insert(d("2026-12-01"), 0);
+        let (_, flows) = cashflow("Chequing", &bills, &txs, &HashMap::new(), d("2026-11-15"), d("2026-12-31"));
+        let settle = flows.iter().find(|f| f.due == d("2026-11-30")).unwrap();
+        assert!(settle.custom && settle.amount == 50_000 && settle.settle.is_none() && !settle.estimated());
+        let skipped = flows.iter().find(|f| f.bill == 2 && f.due == d("2026-12-01")).unwrap();
+        assert!(skipped.custom && skipped.amount == 0 && !skipped.late);
+        let later = flows.iter().find(|f| f.due == d("2026-12-31")).unwrap();
+        assert!(!later.custom && later.settle.is_some(), "the next settle-up is estimated as usual");
     }
 
     #[test]

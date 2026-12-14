@@ -53,7 +53,8 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
     let due = dues(bills, txs, m.first_day(), m.last_day(), today);
     let (mut out, mut paid, mut still, mut coming_in) = (0, 0, 0, 0);
     for d in &due {
-        let amt = amount_of(&bills[d.bill]);
+        let b = &bills[d.bill];
+        let amt = b.amounts.get(&d.date).copied().unwrap_or_else(|| amount_of(b));
         if amt < 0 {
             out += amt;
             match d.status {
@@ -84,6 +85,8 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
                 (format!("Due {}", d.date.format("%-d %b")), 0)
             } else if let Some(p) = last_paid {
                 (format!("Paid {}", p.format("%-d %b")), 1)
+            } else if let Some(d) = mine.iter().find(|d| d.status == Status::NothingDue) {
+                (format!("Nothing to pay · {}", d.date.format("%-d %b")), 1)
             } else {
                 ("Not this month".to_string(), 3)
             };
@@ -124,20 +127,24 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
 
 /// "Coming up: Mortgage −$1,850.00 Tue 1 Dec · …" for the next ten days, late ones first.
 pub fn upcoming_line(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i64, i64>) -> String {
-    let shown = |b: &Bill| match estimates.get(&b.id) {
-        Some(e) => format!("≈ {}", money(*e)),
-        None => money(b.amount_cents),
+    let shown = |d: &Due| {
+        let b = &bills[d.bill];
+        match (b.amounts.get(&d.date), estimates.get(&b.id)) {
+            (Some(set), _) => money(*set),
+            (None, Some(e)) => format!("≈ {}", money(*e)),
+            (None, None) => money(b.amount_cents),
+        }
     };
     let due = dues(bills, txs, today - Days::new(10), today + Days::new(10), today);
     let mut parts: Vec<String> = due
         .iter()
         .filter(|d| d.status == Status::Late)
-        .map(|d| format!("{} {} not seen (due {})", bills[d.bill].name, shown(&bills[d.bill]), d.date.format("%-d %b")))
+        .map(|d| format!("{} {} not seen (due {})", bills[d.bill].name, shown(d), d.date.format("%-d %b")))
         .collect();
     parts.extend(
         due.iter()
             .filter(|d| d.status == Status::Upcoming && d.date >= today)
-            .map(|d| format!("{} {} {}", bills[d.bill].name, shown(&bills[d.bill]), short_date(d.date))),
+            .map(|d| format!("{} {} {}", bills[d.bill].name, shown(d), short_date(d.date))),
     );
     if parts.is_empty() {
         return String::new();

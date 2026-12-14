@@ -1437,6 +1437,41 @@ pub fn run(dir: &Path) -> Result<()> {
     cf.invoke_min_balance_edited("500".into());
     ensure!(state.borrow().db.min_balance(&state.borrow().cashflow_account)? == Some(50_000), "minimum not stored");
     println!("   minimum 500: {} below | render {}", cf.get_rows().iter().filter(|r| r.below).count(), ms(shot("33b-cashflow-min.png")?));
+    // A bill's amount for one date, set by hand: nothing to pay this time, then a lower e-bill,
+    // then back to the usual amount.
+    let flows = |cf: &CashflowUi| cf.get_rows().iter().collect::<Vec<_>>();
+    let fixed = flows(&cf).into_iter().find(|r| r.kind == 0 && !r.estimated && !r.positive).context("no fixed bill on Cashflow")?;
+    let this = |cf: &CashflowUi| flows(cf).into_iter().find(|r| r.kind == 0 && r.bill_id == fixed.bill_id && r.due == fixed.due);
+    let end = |cf: &CashflowUi| cf.get_stats().iter().nth(2).map(|s| s.value.to_string()).unwrap_or_default();
+    let before_end = end(&cf);
+    cf.invoke_set_amount(fixed.bill_id, fixed.due.clone(), "0".into(), fixed.sign);
+    let zero = this(&cf).context("the bill's line went away")?;
+    ensure!(zero.custom && zero.late.is_empty() && zero.detail.starts_with("Nothing to pay"), "nothing to pay: {:?} {:?}", zero.late, zero.detail);
+    ensure!(end(&cf) != before_end, "the balance at the end should move: {before_end}");
+    println!("33c {} on {}: {} · {} | {}", fixed.name, fixed.due_label, zero.amount, zero.detail, app.get_notice());
+    cf.invoke_set_amount(fixed.bill_id, fixed.due.clone(), "12.34".into(), fixed.sign);
+    let low = this(&cf).context("the bill's line went away")?;
+    ensure!(low.custom && low.amount == crate::register::money(-1_234).as_str(), "a typed amount goes out like the bill: {}", low.amount);
+    // Right-click the line: its menu, with the amount in the box.
+    let mut y = app.get_probe_flow_y();
+    for r in flows(&cf) {
+        if r.kind == 0 && r.bill_id == fixed.bill_id && r.due == fixed.due {
+            break;
+        }
+        y += if r.kind == 1 { 34.0 } else if r.estimated { 72.0 } else { 52.0 };
+    }
+    let position = LogicalPosition::new(app.get_probe_row_x(), y + 20.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+    println!("   {} then {} | render {}", zero.amount, low.amount, ms(shot("33c-cashflow-amount-menu.png")?));
+    window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Escape.into() });
+    cf.invoke_clear_amount(fixed.bill_id, fixed.due.clone());
+    let back = this(&cf).context("the bill's line went away")?;
+    ensure!(!back.custom && back.amount == fixed.amount && end(&cf) == before_end, "back to the usual amount: {}", back.amount);
+    ensure!(state.borrow().db.bills()?.iter().all(|b| b.amounts.is_empty()), "nothing left set by hand");
+
     // The settle-up bill in the editor: estimated amount, shared categories ticked.
     app.global::<BillsUi>().invoke_edit(settle.bill_id);
     let bills_ui = app.global::<BillsUi>();

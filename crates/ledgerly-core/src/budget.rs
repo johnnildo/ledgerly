@@ -15,7 +15,7 @@ use crate::db::{Db, Tx, is_non_budget};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, Days, NaiveDate};
 use rusqlite::{OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -208,6 +208,9 @@ pub struct Bill {
     pub card_id: Option<i64>,
     /// The day of the month the card's statement closes.
     pub closing_day: Option<u32>,
+    /// Amounts set by hand for single dates, in place of the usual one (or the estimate);
+    /// 0: nothing to pay that time.
+    pub amounts: BTreeMap<NaiveDate, i64>,
 }
 
 pub(crate) fn clamp_day(year: i32, month: u32, day: u32) -> NaiveDate {
@@ -227,6 +230,11 @@ fn ordinal(n: u32) -> String {
 }
 
 impl Bill {
+    /// What it comes to on `due`: the amount set by hand for that date, or the usual one.
+    pub fn amount_on(&self, due: NaiveDate) -> i64 {
+        self.amounts.get(&due).copied().unwrap_or(self.amount_cents)
+    }
+
     /// Dates it falls on between `from` and `to`, both included.
     pub fn occurrences(&self, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
         let to = self.until.map_or(to, |u| u.min(to));
@@ -309,7 +317,8 @@ impl Bill {
         !self.card.is_empty()
     }
 
-    fn matches(&self, tx: &Tx) -> bool {
+    /// Whether `tx` could be its payment of `amount` (the amount of the date it is matched to).
+    fn matches(&self, tx: &Tx, amount: i64) -> bool {
         // A settle-up is paid when the shared account records a payment (a Transfer), whatever
         // the bank shows and whoever sent it.
         if self.is_settle_up() {
@@ -318,7 +327,7 @@ impl Bill {
         if !self.account.is_empty() && !tx.account.eq_ignore_ascii_case(&self.account) {
             return false;
         }
-        if self.amount_cents != 0 && tx.amount_cents.signum() != self.amount_cents.signum() {
+        if amount != 0 && tx.amount_cents.signum() != amount.signum() {
             return false;
         }
         if !self.matcher.trim().is_empty() {
@@ -326,7 +335,7 @@ impl Bill {
             return tx.payee.to_lowercase().contains(&m) || tx.memo.to_lowercase().contains(&m);
         }
         let same_category = self.category_id.is_some() && tx.category_id == self.category_id;
-        let close = (tx.amount_cents - self.amount_cents).abs() * 100 <= self.amount_cents.abs() * 15;
+        let close = (tx.amount_cents - amount).abs() * 100 <= amount.abs() * 15;
         same_category && close
     }
 }
@@ -337,6 +346,8 @@ pub enum Status {
     /// Today or later, or at most three days late.
     Upcoming,
     Late,
+    /// Its amount for this date was set to 0 by hand: nothing to pay, nothing to wait for.
+    NothingDue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,10 +370,15 @@ pub fn match_bills(bills: &[Bill], txs: &[Tx], from: NaiveDate, to: NaiveDate, t
     out.sort_by_key(|d| (d.date, d.bill));
     for due in &mut out {
         let bill = &bills[due.bill];
+        if bill.amounts.get(&due.date) == Some(&0) {
+            due.status = Status::NothingDue;
+            continue;
+        }
+        let amount = bill.amount_on(due.date);
         let w = bill.window();
         let best = txs
             .iter()
-            .filter(|t| !used.contains(t.id.as_str()) && bill.matches(t))
+            .filter(|t| !used.contains(t.id.as_str()) && bill.matches(t, amount))
             .filter_map(|t| {
                 let d = NaiveDate::parse_from_str(&t.date, "%Y-%m-%d").ok()?;
                 let gap = (d - due.date).num_days().abs();
@@ -644,7 +660,7 @@ impl BudgetData {
         self.bills
             .iter()
             .filter(|b| b.category_id == Some(id))
-            .map(|b| b.amount_cents * b.occurrences(m.first_day(), m.last_day()).len() as i64)
+            .map(|b| b.occurrences(m.first_day(), m.last_day()).into_iter().map(|d| b.amount_on(d)).sum::<i64>())
             .sum()
     }
 
@@ -1063,9 +1079,34 @@ impl Db {
                 card: r.get(14)?,
                 card_id: r.get(15)?,
                 closing_day: r.get(16)?,
+                amounts: BTreeMap::new(),
             })
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        let mut bills = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = self.conn.prepare("SELECT bill_id, due, amount_cents FROM bill_amounts")?;
+        let set = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in set {
+            let (id, due, cents) = row?;
+            if let (Some(b), Ok(d)) = (bills.iter_mut().find(|b| b.id == id), NaiveDate::parse_from_str(&due, "%Y-%m-%d")) {
+                b.amounts.insert(d, cents);
+            }
+        }
+        Ok(bills)
+    }
+
+    /// Sets what bill `id` comes to on `due` (0: nothing to pay that time), or with None goes
+    /// back to its usual amount.
+    pub fn set_bill_amount(&self, id: i64, due: NaiveDate, cents: Option<i64>) -> Result<()> {
+        let due = due.format("%Y-%m-%d").to_string();
+        match cents {
+            Some(c) => self.conn.execute(
+                "INSERT INTO bill_amounts (bill_id, due, amount_cents) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (bill_id, due) DO UPDATE SET amount_cents = excluded.amount_cents",
+                params![id, due, c],
+            )?,
+            None => self.conn.execute("DELETE FROM bill_amounts WHERE bill_id = ?1 AND due = ?2", params![id, due])?,
+        };
+        Ok(())
     }
 
     /// Adds a bill (`id` None) or replaces one; returns its id.
@@ -1185,6 +1226,7 @@ mod tests {
             card: String::new(),
             card_id: None,
             closing_day: None,
+            amounts: Default::default(),
         }
     }
 
@@ -1243,6 +1285,40 @@ mod tests {
         let hydro = Bill { category_id: Some(7), amount_cents: -5_000, ..bill(Every::Month, 1, "2026-10-01") };
         let due = match_bills(&[hydro], &txs, d("2026-10-01"), d("2026-10-31"), d("2026-11-18"));
         assert!(matches!(&due[0].status, Status::Paid { tx_id, .. } if tx_id == "a"));
+    }
+
+    #[test]
+    fn an_amount_set_for_one_date_changes_that_date_only() {
+        // Usually $100; a gift card leaves nothing to pay on 4 Dec, and 4 Jan's e-bill says $28.81.
+        let mut power = Bill { category_id: Some(7), amount_cents: -10_000, ..bill(Every::Month, 1, "2026-10-04") };
+        power.amounts.insert(d("2026-12-04"), 0);
+        power.amounts.insert(d("2027-01-04"), -2_881);
+        assert_eq!((power.amount_on(d("2026-11-04")), power.amount_on(d("2027-01-04"))), (-10_000, -2_881));
+        let mut low = tx("low", "2027-01-05", "Power", -2_881);
+        low.category_id = Some(7);
+        let due = match_bills(std::slice::from_ref(&power), &[low.clone()], d("2026-11-01"), d("2027-01-31"), d("2027-01-20"));
+        let statuses: Vec<_> = due.iter().map(|x| (x.date, x.status.clone())).collect();
+        assert_eq!(statuses[0], (d("2026-11-04"), Status::Late), "November keeps its usual amount");
+        assert_eq!(statuses[1], (d("2026-12-04"), Status::NothingDue), "nothing to pay is not late");
+        assert!(matches!(&statuses[2].1, Status::Paid { tx_id, .. } if tx_id == "low"), "matched against $28.81, not the usual $100");
+        let data = BudgetData { bills: vec![power], ..Default::default() };
+        assert_eq!((data.bills_in(7, Month::new(2026, 12)), data.bills_in(7, Month::new(2027, 1))), (0, -2_881));
+    }
+
+    #[test]
+    fn amounts_set_by_hand_are_stored_and_dropped_with_the_bill() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.save_bill(None, &db_bill()).unwrap();
+        db.set_bill_amount(id, d("2026-12-04"), Some(0)).unwrap();
+        db.set_bill_amount(id, d("2027-01-04"), Some(-3_000)).unwrap();
+        db.set_bill_amount(id, d("2027-01-04"), Some(-2_881)).unwrap();
+        let amounts = |db: &Db| db.bills().unwrap()[0].amounts.clone().into_iter().collect::<Vec<_>>();
+        assert_eq!(amounts(&db), [(d("2026-12-04"), 0), (d("2027-01-04"), -2_881)]);
+        db.set_bill_amount(id, d("2026-12-04"), None).unwrap();
+        assert_eq!(amounts(&db), [(d("2027-01-04"), -2_881)], "back to the usual amount");
+        db.delete_bill(id).unwrap();
+        let left: i64 = db.conn.query_row("SELECT COUNT(*) FROM bill_amounts", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     fn data() -> BudgetData {

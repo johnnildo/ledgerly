@@ -1,6 +1,6 @@
 import { ComboBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, HeaderCell, Icon, InfoTip, InputField } from "widgets.slint";
+import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, InfoTip, InputField, MenuItem } from "widgets.slint";
 import { Stat, StatTile, Segment } from "budget-page.slint";
 import { BillsUi } from "bills-page.slint";
 
@@ -20,6 +20,17 @@ export struct FlowRow {
     balance: string,
     // The balance after it is below zero or below the minimum.
     below: bool,
+    // The bill's date this line stands for ("2026-12-04"), and as shown ("4 Dec").
+    due: string,
+    due-label: string,
+    // Its amount for this date was set by hand.
+    custom: bool,
+    // The bill's usual amount, or "the estimate".
+    usual: string,
+    // 1 money in, -1 out: the sign an amount typed without one gets.
+    sign: int,
+    // The amount without its sign, to start the box with.
+    typed: string,
 }
 
 export global CashflowUi {
@@ -35,9 +46,16 @@ export global CashflowUi {
     callback account-changed(int);
     callback horizon-changed(int);
     callback min-balance-edited(string);
+    // Sets what bill `bill-id` comes to on `due` (ISO date) from what was typed, with `sign`
+    // when it has none; "0" leaves nothing to pay.
+    callback set-amount(int, string, string, int);
+    // Back to the bill's usual amount (or estimate) on `due`.
+    callback clear-amount(int, string);
 }
 
 export component CashflowPage inherits VerticalLayout {
+    // Where the list's first line starts (for the headless check).
+    out property <length> list-y: flow-list.absolute-position.y;
     padding: Theme.page-padding;
     spacing: 18px;
 
@@ -112,7 +130,7 @@ export component CashflowPage inherits VerticalLayout {
                         VerticalLayout {
                             alignment: center;
                             InfoTip {
-                                text: "Unpaid bills on this account in date order; late ones count today. ≈ marks an estimate: a settle-up (the shared account's balance, its bills still to come, the shared categories' usual spending) or a card statement that has not closed yet (charges so far, the card's bills, usual spending). A closed statement is exact. Click a line to edit its bill.";
+                                text: "Unpaid bills on this account in date order; late ones count today. ≈ marks an estimate: a settle-up (the shared account's balance, its bills still to come, the shared categories' usual spending) or a card statement that has not closed yet (charges so far, the card's bills, usual spending). A closed statement is exact. Click a line to edit its bill; right-click it to set what this one time comes to (an e-bill that came in lower, or nothing to pay).";
                             }
                         }
                     }
@@ -121,9 +139,13 @@ export component CashflowPage inherits VerticalLayout {
                 }
             }
             Divider { }
-            ListView {
+            flow-list := ListView {
                 vertical-stretch: 1;
-                for r in CashflowUi.rows: Rectangle {
+                for r in CashflowUi.rows: row := Rectangle {
+                    // Where the right-click was, and the amount being typed in its menu.
+                    property <length> menu-x;
+                    property <length> menu-y;
+                    property <string> draft;
                     // A settle-up's breakdown gets two lines.
                     height: r.kind == 1 ? 34px : (r.estimated ? 72px : 52px);
                     background: r.kind == 1 ? Theme.surface-alt
@@ -133,6 +155,96 @@ export component CashflowPage inherits VerticalLayout {
                         mouse-cursor: pointer;
                         // The bill behind the line opens in the editor.
                         clicked => { BillsUi.edit(r.bill-id); }
+                        // Right-click: this date's amount.
+                        pointer-event(e) => {
+                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                row.menu-x = self.mouse-x;
+                                row.menu-y = self.mouse-y;
+                                row.draft = r.typed;
+                                amount-menu.show();
+                            }
+                        }
+                    }
+                    amount-menu := PopupWindow {
+                        x: min(row.menu-x, row.width - 300px);
+                        y: row.menu-y;
+                        width: 300px;
+                        close-policy: close-on-click-outside;
+                        Rectangle {
+                            background: Theme.surface;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            drop-shadow-blur: 16px;
+                            drop-shadow-color: #00000030;
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: (r.name + " · due " + r.due-label).to-uppercase();
+                                        font-size: Theme.font-xs;
+                                        font-weight: 600;
+                                        color: Theme.text-faint;
+                                        height: 26px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    amount-box := InputField {
+                                        horizontal-stretch: 1;
+                                        prefix: "$";
+                                        text <=> row.draft;
+                                        placeholder: "Amount for " + r.due-label;
+                                        init => { self.focus-input(); }
+                                        accepted => {
+                                            CashflowUi.set-amount(r.bill-id, r.due, self.text, r.sign);
+                                            amount-menu.close();
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GhostButton {
+                                            text: "Set";
+                                            clicked => {
+                                                CashflowUi.set-amount(r.bill-id, r.due, row.draft, r.sign);
+                                                amount-menu.close();
+                                            }
+                                        }
+                                    }
+                                }
+                                MenuItem {
+                                    text: "Nothing to pay this time";
+                                    note: "Clears the \"not seen\" for " + r.due-label;
+                                    clicked => {
+                                        CashflowUi.set-amount(r.bill-id, r.due, "0", r.sign);
+                                        amount-menu.close();
+                                    }
+                                }
+                                if r.custom: MenuItem {
+                                    text: "Back to the usual amount";
+                                    note: r.usual;
+                                    clicked => {
+                                        CashflowUi.clear-amount(r.bill-id, r.due);
+                                        amount-menu.close();
+                                    }
+                                }
+                                Divider { }
+                                MenuItem {
+                                    text: "Edit the bill…";
+                                    clicked => {
+                                        amount-menu.close();
+                                        BillsUi.edit(r.bill-id);
+                                    }
+                                }
+                            }
+                        }
                     }
                     if r.kind == 1: HorizontalLayout {
                         padding-left: 20px;
