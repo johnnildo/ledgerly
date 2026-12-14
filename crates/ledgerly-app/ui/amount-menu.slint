@@ -1,0 +1,74 @@
+import { Theme } from "theme.slint";
+import { Divider, GhostButton, InputField, MenuItem } from "widgets.slint";
+
+// What one date of a bill comes to: the right-click menu of a bill on Cashflow and Bills.
+// The page puts it in a PopupWindow and passes its answers on.
+export component AmountMenu inherits Rectangle {
+    in property <string> name;
+    // The date it is for, as shown ("4 Dec").
+    in property <string> due-label;
+    // The bill's usual amount, or "the estimate".
+    in property <string> usual;
+    // An amount is set by hand for this date.
+    in property <bool> custom;
+    // The box's text.
+    in-out property <string> draft;
+    // What was typed ("0" for nothing to pay).
+    callback set(string);
+    // Back to the usual amount.
+    callback clear();
+    callback edit();
+
+    background: Theme.surface;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000030;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Text {
+                text: (root.name + " · due " + root.due-label).to-uppercase();
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                color: Theme.text-faint;
+                height: 26px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 6px;
+            InputField {
+                horizontal-stretch: 1;
+                prefix: "$";
+                text <=> root.draft;
+                placeholder: "Amount for " + root.due-label;
+                init => { self.focus-input(); }
+                accepted => { root.set(root.draft); }
+            }
+            VerticalLayout {
+                alignment: center;
+                GhostButton { text: "Set"; clicked => { root.set(root.draft); } }
+            }
+        }
+        MenuItem {
+            text: "Nothing to pay this time";
+            note: "Clears the \"not seen\" for " + root.due-label;
+            clicked => { root.set("0"); }
+        }
+        if root.custom: MenuItem {
+            text: "Back to the usual amount";
+            note: root.usual;
+            clicked => { root.clear(); }
+        }
+        Divider { }
+        MenuItem { text: "Edit the bill…"; clicked => { root.edit(); } }
+    }
+}
