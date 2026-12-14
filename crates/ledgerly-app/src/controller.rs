@@ -1602,9 +1602,11 @@ fn push_bills(app: &AppWindow, st: &AppState) {
     let m = Month::of(today);
     let txs = crate::bills::nearby(st.register.transactions(), m.first_day(), m.last_day());
     let page = crate::bills::page(&st.budget.data.bills, &txs, today, &settle_estimates(st));
-    ui.set_rows(ModelRc::new(VecModel::from(page.rows)));
+    let all = page.rows.len();
+    let rows = crate::bills::filtered(page.rows, &ui.get_filter());
+    ui.set_summary(if rows.len() == all { page.summary.into() } else { format!("{} of {all} bills match \"{}\"", rows.len(), ui.get_filter().trim()).into() });
+    ui.set_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_stats(ModelRc::new(VecModel::from(page.stats)));
-    ui.set_summary(page.summary.into());
 }
 
 fn push_upcoming(app: &AppWindow, st: &AppState) {
@@ -1615,6 +1617,26 @@ fn push_upcoming(app: &AppWindow, st: &AppState) {
 
 fn wire_bills(app: &AppWindow, state: &Shared) {
     let ui = app.global::<BillsUi>();
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_filter_changed(move |_| {
+        let Some(app) = weak.upgrade() else { return };
+        push_bills(&app, &s.borrow());
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_set_amount(move |bill, due, text, sign| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        set_bill_amount(&app, &mut guard, bill, &due, Some((&text, sign)));
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    ui.on_clear_amount(move |bill, due| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        set_bill_amount(&app, &mut guard, bill, &due, None);
+    });
 
     let (weak, s) = (app.as_weak(), state.clone());
     ui.on_edit(move |id| {
@@ -1932,7 +1954,6 @@ fn push_cashflow(app: &AppWindow, st: &mut AppState) {
 /// Sets bill `id`'s amount on `due` from what was typed (an amount without a sign gets `sign`),
 /// or with None goes back to its usual amount; then Cashflow, Bills and the coming-up line follow.
 fn set_bill_amount(app: &AppWindow, st: &mut AppState, id: i32, due: &str, typed: Option<(&str, i32)>) {
-    let ui = app.global::<CashflowUi>();
     let result = (|| -> anyhow::Result<String> {
         let date = chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d")?;
         let bill = st.budget.data.bills.iter().find(|b| b.id == i64::from(id)).ok_or_else(|| anyhow::anyhow!("that bill is gone"))?;
@@ -1951,6 +1972,7 @@ fn set_bill_amount(app: &AppWindow, st: &mut AppState, id: i32, due: &str, typed
         let when = date.format("%-d %b");
         Ok(match cents {
             None => format!("{name} on {when}: back to the usual amount."),
+            Some(0) if typed.is_some_and(|(_, sign)| sign > 0) => format!("{name} on {when}: nothing coming."),
             Some(0) => format!("{name} on {when}: nothing to pay."),
             Some(c) => format!("{name} on {when}: {}.", money(c)),
         })
@@ -1963,7 +1985,7 @@ fn set_bill_amount(app: &AppWindow, st: &mut AppState, id: i32, due: &str, typed
             push_upcoming(app, st);
             crate::notice::show(app, m.into());
         }
-        Err(e) => ui.set_message(logged(format!("{e:#}")).into()),
+        Err(e) => crate::notice::show(app, logged(format!("{e:#}")).into()),
     }
 }
 

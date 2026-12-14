@@ -79,6 +79,11 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
                 Status::Paid { date, .. } => Some(*date),
                 _ => None,
             });
+            // The date the right-click menu is for: the one the status is about, else the next.
+            let target = late.or(upcoming).map(|d| d.date).or_else(|| next_of(b));
+            let estimated = b.is_settle_up() || b.is_card();
+            let set = target.and_then(|d| b.amounts.get(&d).copied());
+            let sign = [b.amount_cents.signum(), amount_of(b).signum(), -1].into_iter().find(|s| *s != 0).unwrap_or(-1);
             let (status, state) = if let Some(d) = late {
                 (format!("Not seen · due {}", d.date.format("%-d %b")), 2)
             } else if let Some(d) = upcoming {
@@ -86,7 +91,7 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
             } else if let Some(p) = last_paid {
                 (format!("Paid {}", p.format("%-d %b")), 1)
             } else if let Some(d) = mine.iter().find(|d| d.status == Status::NothingDue) {
-                (format!("Nothing to pay · {}", d.date.format("%-d %b")), 1)
+                (format!("{} · {}", if b.amount_cents > 0 { "Nothing coming" } else { "Nothing to pay" }, d.date.format("%-d %b")), 1)
             } else {
                 ("Not this month".to_string(), 3)
             };
@@ -107,6 +112,17 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
                 next: next_of(b).map_or("—".to_string(), short_date).into(),
                 status: status.into(),
                 state,
+                due: target.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default().into(),
+                due_label: target.map(|d| d.format("%-d %b").to_string()).unwrap_or_default().into(),
+                custom: set.is_some(),
+                usual: if estimated { "the estimate".into() } else { money(b.amount_cents).into() },
+                sign: sign as i32,
+                typed: match set {
+                    Some(c) if c != 0 => ledgerly_core::money::format_cents(c.abs()).into(),
+                    Some(_) => "".into(),
+                    None if estimated => "".into(),
+                    None => ledgerly_core::money::format_cents(b.amount_cents.abs()).into(),
+                },
             }
         })
         .collect();
@@ -123,6 +139,18 @@ pub fn page(bills: &[Bill], txs: &[Tx], today: NaiveDate, estimates: &HashMap<i6
         soon
     );
     Page { rows, stats, summary }
+}
+
+/// The rows whose name, account, category or schedule contain `filter` (any case); all of them
+/// when it is blank.
+pub fn filtered(rows: Vec<BillRow>, filter: &str) -> Vec<BillRow> {
+    let f = filter.trim().to_lowercase();
+    if f.is_empty() {
+        return rows;
+    }
+    rows.into_iter()
+        .filter(|r| [&r.name, &r.account, &r.category, &r.schedule].iter().any(|s| s.to_lowercase().contains(&f)))
+        .collect()
 }
 
 /// "Coming up: Mortgage −$1,850.00 Tue 1 Dec · …" for the next ten days, late ones first.

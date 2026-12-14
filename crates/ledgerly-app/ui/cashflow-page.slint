@@ -1,6 +1,7 @@
 import { ComboBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, InfoTip, InputField, MenuItem } from "widgets.slint";
+import { Banner, Card, Divider, HeaderCell, Icon, InfoTip, InputField } from "widgets.slint";
+import { AmountMenu } from "amount-menu.slint";
 import { Stat, StatTile, Segment } from "budget-page.slint";
 import { BillsUi } from "bills-page.slint";
 
@@ -170,79 +171,23 @@ export component CashflowPage inherits VerticalLayout {
                         y: row.menu-y;
                         width: 300px;
                         close-policy: close-on-click-outside;
-                        Rectangle {
-                            background: Theme.surface;
-                            border-radius: Theme.radius-sm;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            drop-shadow-blur: 16px;
-                            drop-shadow-color: #00000030;
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 4px;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    Text {
-                                        text: (r.name + " · due " + r.due-label).to-uppercase();
-                                        font-size: Theme.font-xs;
-                                        font-weight: 600;
-                                        color: Theme.text-faint;
-                                        height: 26px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
-                                HorizontalLayout {
-                                    padding-left: 6px;
-                                    padding-right: 6px;
-                                    spacing: 6px;
-                                    amount-box := InputField {
-                                        horizontal-stretch: 1;
-                                        prefix: "$";
-                                        text <=> row.draft;
-                                        placeholder: "Amount for " + r.due-label;
-                                        init => { self.focus-input(); }
-                                        accepted => {
-                                            CashflowUi.set-amount(r.bill-id, r.due, self.text, r.sign);
-                                            amount-menu.close();
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        GhostButton {
-                                            text: "Set";
-                                            clicked => {
-                                                CashflowUi.set-amount(r.bill-id, r.due, row.draft, r.sign);
-                                                amount-menu.close();
-                                            }
-                                        }
-                                    }
-                                }
-                                MenuItem {
-                                    text: "Nothing to pay this time";
-                                    note: "Clears the \"not seen\" for " + r.due-label;
-                                    clicked => {
-                                        CashflowUi.set-amount(r.bill-id, r.due, "0", r.sign);
-                                        amount-menu.close();
-                                    }
-                                }
-                                if r.custom: MenuItem {
-                                    text: "Back to the usual amount";
-                                    note: r.usual;
-                                    clicked => {
-                                        CashflowUi.clear-amount(r.bill-id, r.due);
-                                        amount-menu.close();
-                                    }
-                                }
-                                Divider { }
-                                MenuItem {
-                                    text: "Edit the bill…";
-                                    clicked => {
-                                        amount-menu.close();
-                                        BillsUi.edit(r.bill-id);
-                                    }
-                                }
+                        AmountMenu {
+                            name: r.name;
+                            due-label: r.due-label;
+                            usual: r.usual;
+                            custom: r.custom;
+                            draft <=> row.draft;
+                            set(text) => {
+                                CashflowUi.set-amount(r.bill-id, r.due, text, r.sign);
+                                amount-menu.close();
+                            }
+                            clear => {
+                                CashflowUi.clear-amount(r.bill-id, r.due);
+                                amount-menu.close();
+                            }
+                            edit => {
+                                amount-menu.close();
+                                BillsUi.edit(r.bill-id);
                             }
                         }
                     }

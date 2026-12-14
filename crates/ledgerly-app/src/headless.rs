@@ -1366,6 +1366,30 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(bills.get_rows().row_count() == before, "delete did not remove the bill");
     println!("   added and deleted a bill: {}", bills.get_message());
     println!("   register line: {:?}", app.get_reg_upcoming());
+    // The search box, then one date of a bill set to nothing from its right-click menu.
+    bills.set_filter("mortgage".into());
+    bills.invoke_filter_changed("mortgage".into());
+    let found: Vec<String> = bills.get_rows().iter().map(|r| r.name.to_string()).collect();
+    ensure!(!found.is_empty() && found.len() < before && found.iter().all(|n| n.to_lowercase().contains("mortgage")), "the search keeps the mortgage: {found:?}");
+    println!("27b search {:?}: {found:?} · {} | render {}", bills.get_filter(), bills.get_summary(), ms(shot("27b-bills-search.png")?));
+    bills.set_filter("".into());
+    bills.invoke_filter_changed("".into());
+    ensure!(bills.get_rows().row_count() == before, "every bill again");
+    let (i, due) = bills.get_rows().iter().enumerate().find(|(_, r)| r.state == 0 && !r.due.is_empty() && !r.usual.contains("estimate")).context("no bill due this month")?;
+    bills.invoke_set_amount(due.id, due.due.clone(), "0".into(), due.sign);
+    let after = bills.get_rows().iter().find(|r| r.id == due.id).context("the bill went away")?;
+    ensure!(after.custom && after.status.starts_with("Nothing") && after.state == 1, "nothing to pay on {}: {}", due.due_label, after.status);
+    let at = bills.get_rows().iter().position(|r| r.id == due.id).unwrap_or(i);
+    let position = LogicalPosition::new(app.get_probe_row_x(), app.get_probe_bills_y() + at as f32 * 56.0 + 28.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+    println!("27c {} on {}: {} | render {}", due.name, due.due_label, after.status, ms(shot("27c-bills-amount-menu.png")?));
+    window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: slint::platform::Key::Escape.into() });
+    bills.invoke_clear_amount(due.id, due.due.clone());
+    let back = bills.get_rows().iter().find(|r| r.id == due.id).context("the bill went away")?;
+    ensure!(!back.custom && back.status == due.status, "back to {}: {}", due.status, back.status);
 
     // Reports: net worth by month, groups switched on and off, an account left out.
     // Earlier steps may have saved Reports choices; start from the defaults.

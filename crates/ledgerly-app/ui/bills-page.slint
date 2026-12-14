@@ -2,6 +2,7 @@ import { ComboBox, ListView, Switch } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { Banner, Card, Divider, GhostButton, HeaderCell, Icon, IconButton, InfoTip, InputField, PrimaryButton } from "widgets.slint";
 import { Stat, StatTile } from "budget-page.slint";
+import { AmountMenu } from "amount-menu.slint";
 
 // state: 0 coming up, 1 paid, 2 late, 3 nothing this month.
 export struct BillRow {
@@ -15,6 +16,18 @@ export struct BillRow {
     next: string,
     status: string,
     state: int,
+    // The date its right-click menu sets an amount for: the one the status is about, else the
+    // next ("2026-12-05"), and as shown ("5 Dec").
+    due: string,
+    due-label: string,
+    // An amount is set by hand for that date.
+    custom: bool,
+    // Its usual amount, or "the estimate".
+    usual: string,
+    // 1 money in, -1 out: the sign an amount typed without one gets.
+    sign: int,
+    // The amount without its sign, to start the box with.
+    typed: string,
 }
 
 // A category that may be shared through the account a settle-up pays out.
@@ -67,6 +80,13 @@ export global BillsUi {
     callback edit(int);
     callback save();
     callback delete();
+
+    // The list's search: bills whose name, account, category or schedule has the text.
+    in-out property <string> filter;
+    callback filter-changed(string);
+    // As on Cashflow: bill id, ISO date, what was typed, sign for an unsigned amount.
+    callback set-amount(int, string, string, int);
+    callback clear-amount(int, string);
 }
 
 component Field inherits VerticalLayout {
@@ -101,6 +121,8 @@ component StatusPill inherits Rectangle {
 
 export component BillsPage inherits VerticalLayout {
     property <length> gap: 16px;
+    // Where the list's first bill starts (for the headless check).
+    out property <length> list-y: bill-list.absolute-position.y;
     padding: Theme.page-padding;
     spacing: 18px;
 
@@ -115,10 +137,20 @@ export component BillsPage inherits VerticalLayout {
                 Text { text: "Bills"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
                 VerticalLayout {
                     alignment: center;
-                    InfoTip { text: "Scheduled payments and paycheques. They fill the budget's plan and are ticked off when an imported transaction matches."; }
+                    InfoTip { text: "Scheduled payments and paycheques. They fill the budget's plan and are ticked off when an imported transaction matches. Right-click a bill to set what one date comes to (the one its status is about): an e-bill that came in lower, or nothing to pay."; }
                 }
             }
             Text { text: BillsUi.summary; font-size: Theme.font-md; color: Theme.text-muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            InputField {
+                width: 260px;
+                icon: Icons.search;
+                placeholder: "Find a bill";
+                text <=> BillsUi.filter;
+                edited(text) => { BillsUi.filter-changed(text); }
+            }
         }
         VerticalLayout {
             alignment: center;
@@ -151,14 +183,52 @@ export component BillsPage inherits VerticalLayout {
                 }
             }
             Divider { }
-            ListView {
+            bill-list := ListView {
                 vertical-stretch: 1;
-                for b in BillsUi.rows: Rectangle {
+                for b in BillsUi.rows: row := Rectangle {
+                    // Where the right-click was, and the amount being typed in its menu.
+                    property <length> menu-x;
+                    property <length> menu-y;
+                    property <string> draft;
                     height: 56px;
                     background: btouch.has-hover ? Theme.hover : transparent;
                     btouch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { BillsUi.edit(b.id); }
+                        // Right-click: the amount for the date its status is about.
+                        pointer-event(e) => {
+                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down && b.due != "" {
+                                row.menu-x = self.mouse-x;
+                                row.menu-y = self.mouse-y;
+                                row.draft = b.typed;
+                                amount-menu.show();
+                            }
+                        }
+                    }
+                    amount-menu := PopupWindow {
+                        x: min(row.menu-x, row.width - 300px);
+                        y: row.menu-y;
+                        width: 300px;
+                        close-policy: close-on-click-outside;
+                        AmountMenu {
+                            name: b.name;
+                            due-label: b.due-label;
+                            usual: b.usual;
+                            custom: b.custom;
+                            draft <=> row.draft;
+                            set(text) => {
+                                BillsUi.set-amount(b.id, b.due, text, b.sign);
+                                amount-menu.close();
+                            }
+                            clear => {
+                                BillsUi.clear-amount(b.id, b.due);
+                                amount-menu.close();
+                            }
+                            edit => {
+                                amount-menu.close();
+                                BillsUi.edit(b.id);
+                            }
+                        }
                     }
                     HorizontalLayout {
                         padding-left: 20px;
