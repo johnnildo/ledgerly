@@ -331,6 +331,14 @@ impl Bill {
             return false;
         }
         if !self.matcher.trim().is_empty() {
+            // Filed under another category, it is something else sent to the same payee (an
+            // e-transfer to the same person); one without a category may still be it.
+            let filed = |c: Option<i64>| c.filter(|&id| id != UNCATEGORISED);
+            if let (Some(mine), Some(its)) = (filed(self.category_id), filed(tx.category_id))
+                && mine != its
+            {
+                return false;
+            }
             let m = self.matcher.trim().to_lowercase();
             return tx.payee.to_lowercase().contains(&m) || tx.memo.to_lowercase().contains(&m);
         }
@@ -1285,6 +1293,19 @@ mod tests {
         let hydro = Bill { category_id: Some(7), amount_cents: -5_000, ..bill(Every::Month, 1, "2026-10-01") };
         let due = match_bills(&[hydro], &txs, d("2026-10-01"), d("2026-10-31"), d("2026-11-18"));
         assert!(matches!(&due[0].status, Status::Paid { tx_id, .. } if tx_id == "a"));
+    }
+
+    #[test]
+    fn match_text_skips_payments_filed_under_another_category() {
+        // Support is sent by e-transfer to the same person who gets other e-transfers.
+        let support = Bill { matcher: "pat lee".into(), category_id: Some(5), amount_cents: -50_000, ..bill(Every::Month, 1, "2026-10-15") };
+        let filed = |id: &str, date: &str, cents: i64, category: Option<i64>| Tx { category_id: category, ..tx(id, date, "E-TRANSFER Pat Lee", cents) };
+        let txs = [filed("dentist", "2026-12-03", -20_000, Some(8)), filed("other", "2026-12-14", -9_000, Some(9))];
+        let due = match_bills(std::slice::from_ref(&support), &txs, d("2026-12-01"), d("2026-12-31"), d("2026-12-14"));
+        assert_eq!(due[0].status, Status::Upcoming, "another category's e-transfer does not pay it");
+        let txs = [filed("other", "2026-12-14", -9_000, Some(9)), filed("new", "2026-12-15", -50_000, Some(UNCATEGORISED))];
+        let due = match_bills(std::slice::from_ref(&support), &txs, d("2026-12-01"), d("2026-12-31"), d("2026-12-16"));
+        assert!(matches!(&due[0].status, Status::Paid { tx_id, .. } if tx_id == "new"), "one not filed yet still counts");
     }
 
     #[test]
