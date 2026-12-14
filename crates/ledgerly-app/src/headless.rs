@@ -321,6 +321,14 @@ pub fn run(dir: &Path) -> Result<()> {
     let only_first = state.borrow().register.model_len();
     ensure!(!app.get_side_all() && (0..only_first).all(|i| state.borrow().register.tx_at(i).is_some_and(|t| t.account == first)), "picking {first} showed other accounts");
     println!("06c sidebar: {first} only: {only_first} rows | render {}", ms(shot("06c-side-accounts.png")?));
+    // Right-click on the sidebar's last account (near the bottom: the menu must stay in the window).
+    let position = LogicalPosition::new(110.0, 697.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+    println!("   adjust balance menu | render {}", ms(shot("06c-side-balance-menu.png")?));
+    window.dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
     app.invoke_side_account_toggle(second.as_str().into());
     let both = state.borrow().register.model_len();
     ensure!(both > only_first && app.get_side_accounts().iter().filter(|a| a.picked).count() == 2, "ticking {second} did not add it");
@@ -1096,6 +1104,42 @@ pub fn run(dir: &Path) -> Result<()> {
     println!("17 unarchive: {}", app.get_notice());
     app.set_acc_show_archived(false);
     app.invoke_acc_refresh();
+
+    // Right-click → Adjust balance: a row today brings the account to the balance typed.
+    let target = app.get_acc_rows().iter().find(|r| !r.is_group && !r.archived && r.name != "Casey").context("no open account")?;
+    let name = target.name.to_string();
+    let now = |name: &str| -> Result<i64> {
+        Ok(state.borrow().db.accounts()?.into_iter().find(|a| a.name == name).context("account gone")?.balance_cents)
+    };
+    let was = now(&name)?;
+    app.invoke_acc_adjust_balance(name.clone().into(), "1,234.56".into());
+    ensure!(now(&name)? == 123_456 && app.get_notice().contains("balance adjustment"), "adjusting {name}: {}", app.get_notice());
+    println!("17a adjust {name} from {}: {}", target.balance, app.get_notice());
+    app.invoke_acc_adjust_balance(name.clone().into(), "1234.56".into());
+    ensure!(app.get_notice().contains("already at"), "the same balance again: {}", app.get_notice());
+    app.invoke_acc_adjust_balance(name.clone().into(), "lots".into());
+    ensure!(now(&name)? == 123_456 && app.get_notice().contains("not a balance"), "a balance that is not one: {}", app.get_notice());
+    let rows: Vec<crate::AccRow> = app.get_acc_rows().iter().collect();
+    let at = rows.iter().position(|r| !r.is_group && r.name == name.as_str()).context("the account left the list")?;
+    ensure!(rows[at].typed == "1,234.56", "the menu starts from {}", rows[at].typed);
+    let above: f32 = rows[..at].iter().map(|r| if r.is_group { 36.0 } else { 58.0 }).sum();
+    let position = LogicalPosition::new(400.0, app.get_probe_acc_y() + above + 29.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+    println!("   menu | render {}", ms(shot("17a-adjust-balance-menu.png")?));
+    window.dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
+    // Later steps count on the demo's balances: the adjustment goes again.
+    {
+        let mut guard = state.borrow_mut();
+        let st = &mut *guard;
+        let added: Vec<String> = st.db.all_transactions()?.into_iter().filter(|t| t.account == name && t.source == "manual" && t.payee == ledgerly_core::splits::ADJUSTMENT).map(|t| t.id).collect();
+        ensure!(added.len() == 1, "one adjustment row, got {}", added.len());
+        st.db.delete_transaction(&added[0])?;
+        crate::controller::after_import(&app, st);
+    }
+    ensure!(now(&name)? == was, "the adjustment was not taken back");
 
     // New account: a name is needed, a taken one is refused, a new one is listed.
     app.set_acc_dialog_id(-1);

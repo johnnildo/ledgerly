@@ -1,0 +1,66 @@
+import { Theme } from "theme.slint";
+import { GhostButton, InputField } from "widgets.slint";
+
+// "Adjust balance": the right-click menu of an account on the Accounts page and in the
+// Register's sidebar. The page puts it in a PopupWindow and passes the balance typed on.
+export component BalanceMenu inherits Rectangle {
+    in property <string> name;
+    // Its balance now, as shown ("$12,345.67").
+    in property <string> balance;
+    // The box's text.
+    in-out property <string> draft;
+    // The balance typed.
+    callback adjust(string);
+
+    background: Theme.surface;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000030;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Text {
+                text: ("Adjust balance · " + root.name).to-uppercase();
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                color: Theme.text-faint;
+                height: 26px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 6px;
+            InputField {
+                horizontal-stretch: 1;
+                prefix: "$";
+                text <=> root.draft;
+                placeholder: "New balance";
+                init => { self.focus-input(); }
+                accepted => { root.adjust(root.draft); }
+            }
+            VerticalLayout {
+                alignment: center;
+                GhostButton { text: "Adjust"; clicked => { root.adjust(root.draft); } }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-bottom: 6px;
+            Text {
+                text: "Now " + root.balance + ". Adds a \"Balance adjustment\" today for the difference.";
+                font-size: Theme.font-xs;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

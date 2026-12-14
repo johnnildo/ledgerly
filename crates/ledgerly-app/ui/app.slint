@@ -12,6 +12,7 @@ import { ImportDialog, ImportUi, ImportLine } from "import-dialog.slint";
 import { FormDialog } from "form-dialog.slint";
 import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow, SyncUi } from "settings-page.slint";
 import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
+import { BalanceMenu } from "balance-menu.slint";
 import { LabelsUi, LabelPick, LabelLine, LabelPart, LabelPill, LabelsPicker } from "labels.slint";
 
 export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow, ExpectedMonth, TipUi, LabelsUi, LabelPick, LabelLine, LabelPart }
@@ -79,6 +80,8 @@ export struct AccRow {
     can-archive: bool,
     // Archived while its balance is not zero (an import added to it): the money is out of the totals.
     stranded: bool,
+    // The balance as the Adjust balance box starts with it ("12,345.67").
+    typed: string,
 }
 
 // One account in the sidebar's list on the Register.
@@ -90,6 +93,8 @@ export struct SideAccount {
     color: int,
     picked: bool,
     archived: bool,
+    // The balance as the Adjust balance box starts with it ("12,345.67").
+    typed: string,
 }
 
 // One line of the Categories list: either a parent header ("Transportation") or one of its
@@ -294,6 +299,7 @@ export component AppWindow inherits Window {
     out property <length> probe-tag-x: acc-header.absolute-position.x - root.gap - 12px;
     out property <length> probe-flow-y: cashflow-page.list-y;
     out property <length> probe-bills-y: bills-page.list-y;
+    out property <length> probe-acc-y: acc-list.absolute-position.y;
     // Where the X of the register search box is (it sits 22px in from the box's right edge).
     out property <length> probe-search-clear-x: reg-search-box.absolute-position.x + reg-search-box.width - 22px;
     out property <length> probe-search-clear-y: reg-search-box.absolute-position.y + reg-search-box.height / 2;
@@ -312,6 +318,8 @@ export component AppWindow inherits Window {
     callback acc-sort-by(int);
     callback acc-refresh();
     callback acc-set-archived(int, bool);
+    // An account's right-click menu: the name and the balance typed.
+    callback acc-adjust-balance(string, string);
     // The New / Edit account dialog: acc-dialog-id is the account edited, -1 for a new one.
     in-out property <bool> acc-dialog-open;
     in-out property <int> acc-dialog-id: -1;
@@ -508,15 +516,42 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    ListView {
+                    side-list := ListView {
                         vertical-stretch: 1;
-                        for a in root.side-accounts: Rectangle {
+                        for a in root.side-accounts: side-row := Rectangle {
+                            // Where the right-click was, and the balance being typed in its menu.
+                            property <length> menu-x;
+                            property <length> menu-y;
+                            property <string> draft;
                             height: 32px;
                             border-radius: Theme.radius-sm;
                             background: a.picked ? Theme.accent-soft : (acc-touch.has-hover ? Theme.hover : transparent);
                             acc-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.side-account-only(a.name); }
+                                pointer-event(e) => {
+                                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down && !a.archived {
+                                        side-row.menu-x = self.mouse-x;
+                                        side-row.menu-y = self.mouse-y;
+                                        side-row.draft = a.typed;
+                                        side-menu.show();
+                                    }
+                                }
+                            }
+                            side-menu := PopupWindow {
+                                x: side-row.menu-x;
+                                y: side-row.menu-y;
+                                width: 300px;
+                                close-policy: close-on-click-outside;
+                                BalanceMenu {
+                                    name: a.name;
+                                    balance: a.balance;
+                                    draft <=> side-row.draft;
+                                    adjust(text) => {
+                                        root.acc-adjust-balance(a.name, text);
+                                        side-menu.close();
+                                    }
+                                }
                             }
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -1348,7 +1383,7 @@ export component AppWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 VerticalLayout {
                                     alignment: center;
-                                    InfoTip { text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals."; }
+                                    InfoTip { text: "Accounts at $0.00 can be archived. They keep their transactions and are left out of the totals. Right-click an account to adjust its balance to a statement's."; }
                                 }
                                 Switch {
                                     text: "Show archived";
@@ -1371,8 +1406,12 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Divider { }
-                            ListView {
-                                for a in root.acc-rows: Rectangle {
+                            acc-list := ListView {
+                                for a in root.acc-rows: acc-row := Rectangle {
+                                    // Where the right-click was, and the balance being typed in its menu.
+                                    property <length> menu-x;
+                                    property <length> menu-y;
+                                    property <string> draft;
                                     height: a.is-group ? 36px : 58px;
                                     background: a.is-group ? Theme.surface-alt : (atouch.has-hover ? Theme.hover : transparent);
 
@@ -1380,6 +1419,29 @@ export component AppWindow inherits Window {
                                         enabled: !a.is-group;
                                         mouse-cursor: pointer;
                                         clicked => { root.acc-edit(a.id); }
+                                        pointer-event(e) => {
+                                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down && !a.archived {
+                                                acc-row.menu-x = self.mouse-x;
+                                                acc-row.menu-y = self.mouse-y;
+                                                acc-row.draft = a.typed;
+                                                acc-menu.show();
+                                            }
+                                        }
+                                    }
+                                    acc-menu := PopupWindow {
+                                        x: min(acc-row.menu-x, acc-row.width - 300px);
+                                        y: acc-row.menu-y;
+                                        width: 300px;
+                                        close-policy: close-on-click-outside;
+                                        BalanceMenu {
+                                            name: a.name;
+                                            balance: a.balance;
+                                            draft <=> acc-row.draft;
+                                            adjust(text) => {
+                                                root.acc-adjust-balance(a.name, text);
+                                                acc-menu.close();
+                                            }
+                                        }
                                     }
                                     if a.is-group: HorizontalLayout {
                                         padding-left: 20px;

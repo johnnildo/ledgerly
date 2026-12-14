@@ -46,6 +46,18 @@ pub(crate) fn parent_of(conn: &Connection, tx_id: &str) -> Result<Option<String>
     Ok(conn.query_row("SELECT split_of FROM transactions WHERE id = ?1", params![tx_id], |r| r.get(0)).optional()?.flatten())
 }
 
+/// The payee of the rows `Db::adjust_balance` adds.
+pub const ADJUSTMENT: &str = "Balance adjustment";
+
+/// A row `Db::adjust_balance` added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adjustment {
+    pub id: String,
+    pub amount_cents: i64,
+    /// The category it was filed under, copied from the account's last adjustment.
+    pub category: Option<String>,
+}
+
 impl Db {
     /// Adds a transaction typed by hand, without a category. An import takes it over later when
     /// the bank or Splitwise shows the same amount in the account within a week. Returns its id.
@@ -63,6 +75,40 @@ impl Db {
             params![id, crate::transfers::MANUAL, account_id, date, payee.trim(), memo.trim(), amount_cents],
         )?;
         Ok(id)
+    }
+
+    /// Brings `account` to `target_cents` with a "Balance adjustment" row on `date` for the
+    /// difference, as an investment's statement shows growth the register does not. It is filed
+    /// like the account's last adjustment, or left without a category. None when the balance is
+    /// already right.
+    pub fn adjust_balance(&mut self, account: &str, date: &str, target_cents: i64) -> Result<Option<Adjustment>> {
+        let account_id = self.find_account(account)?;
+        // As `Db::accounts` counts it: a split's parts, not the split itself.
+        let current: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN c.name = ?2 THEN 0 ELSE t.amount_cents END), 0)
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.account_id = ?1",
+            params![account_id, SPLIT],
+            |r| r.get(0),
+        )?;
+        let difference = target_cents - current;
+        if difference == 0 {
+            return Ok(None);
+        }
+        let id = self.add_transaction(account, date, ADJUSTMENT, "", difference)?;
+        let category: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT c.id, c.name FROM transactions t JOIN categories c ON c.id = t.category_id
+                 WHERE t.account_id = ?1 AND t.id <> ?2 AND t.payee LIKE '%balance adjust%' AND t.split_of IS NULL
+                 ORDER BY t.date DESC, t.rowid DESC LIMIT 1",
+                params![account_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((category_id, _)) = &category {
+            self.conn.execute("UPDATE transactions SET category_id = ?2 WHERE id = ?1", params![id, category_id])?;
+        }
+        Ok(Some(Adjustment { id, amount_cents: difference, category: category.map(|(_, name)| name) }))
     }
 
     /// Every part of a split: its id -> the parent's id.
@@ -285,6 +331,24 @@ mod tests {
         db.import_new(&[bank("c", "2026-11-26", -5_000)]).unwrap();
         assert!(get(&db, "c").is_none(), "adopted");
         assert_eq!(get(&db, &format!("split:{typed}:1")).unwrap().date, "2026-11-26");
+    }
+
+    #[test]
+    fn a_balance_adjustment_adds_the_difference_filed_like_the_last_one() {
+        let mut db = db();
+        let balance = |db: &Db| db.accounts().unwrap().into_iter().find(|a| a.name == "Visa").unwrap().balance_cents;
+        let before = balance(&db);
+        let first = db.adjust_balance("Visa", "2026-12-01", before + 12_345).unwrap().unwrap();
+        assert_eq!((first.amount_cents, first.category.as_deref()), (12_345, None), "no earlier adjustment to copy");
+        assert_eq!(balance(&db), before + 12_345);
+        assert!(db.adjust_balance("Visa", "2026-12-02", before + 12_345).unwrap().is_none(), "already right");
+        let shopping = db.categories().unwrap().into_iter().find(|c| c.name == "Shopping").unwrap().id;
+        db.set_transaction_category(&first.id, shopping).unwrap();
+        let second = db.adjust_balance("Visa", "2026-12-14", before - 100).unwrap().unwrap();
+        assert_eq!((second.amount_cents, second.category.as_deref()), (-12_445, Some("Shopping")));
+        assert!(get(&db, &second.id).is_some_and(|t| t.payee == ADJUSTMENT && t.category == "Shopping" && t.date == "2026-12-14"));
+        assert_eq!(balance(&db), before - 100);
+        assert!(db.adjust_balance("Nowhere", "2026-12-14", 0).is_err());
     }
 
     #[test]

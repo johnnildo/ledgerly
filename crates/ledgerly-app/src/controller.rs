@@ -789,6 +789,33 @@ fn wire_accounts(app: &AppWindow, state: &Shared) {
         push_accounts(&app, st);
         crate::notice::show(&app, message.into());
     });
+
+    // Right-click → Adjust balance: a row today for the difference to the balance typed.
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_acc_adjust_balance(move |name, text| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let text = text.replace('−', "-");
+        let target = match ledgerly_core::money::parse_cents(&text) {
+            Ok(c) if !text.trim().is_empty() => c,
+            _ => return crate::notice::show(&app, format!("\"{text}\" is not a balance like 1,234.56.").into()),
+        };
+        let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let message = match st.db.adjust_balance(&name, &today, target) {
+            Ok(None) => format!("{name} is already at {}.", balance(target)),
+            Ok(Some(a)) => {
+                after_import(&app, st);
+                let filed = match &a.category {
+                    Some(c) => format!("filed under {c}"),
+                    None => "pick its category in the register".to_string(),
+                };
+                format!("{name} is now {}: a balance adjustment of {} today, {filed}.", balance(target), money(a.amount_cents))
+            }
+            Err(e) => logged(format!("{e:#}")),
+        };
+        crate::notice::show(&app, message.into());
+    });
 }
 
 /// Refreshes the attachments panel for `st.att_tx`.

@@ -19,6 +19,12 @@ pub fn balance(cents: i64) -> String {
     if cents < 0 { format!("−${body}") } else { format!("${body}") }
 }
 
+/// "12,345.67" / "-7,500.00": a balance as the Adjust balance box starts with it.
+fn typed(cents: i64) -> String {
+    let body = ledgerly_core::money::format_cents(cents.abs());
+    if cents < 0 { format!("-{body}") } else { body }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub open: usize,
@@ -111,6 +117,7 @@ impl Accounts {
                     color: colours.get(&a.name).copied().unwrap_or(0),
                     archived: a.archived,
                     can_archive: a.balance_cents == 0,
+                    typed: typed(a.balance_cents).into(),
                     stranded,
                 });
             }
@@ -132,6 +139,7 @@ impl Accounts {
                 color: colours.get(&a.name).copied().unwrap_or(0),
                 picked: picked.is_some_and(|p| p.contains(&a.name)),
                 archived: a.archived,
+                typed: typed(a.balance_cents).into(),
             })
             .collect()
     }
