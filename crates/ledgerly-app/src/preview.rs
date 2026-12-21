@@ -156,7 +156,7 @@ mod tests {
         std::fs::create_dir_all(store.join("ab")).unwrap();
         // Says it is a PDF, but is not one a renderer can read (like an encrypted bank statement).
         std::fs::write(store.join("ab/abcd.pdf"), b"%PDF-1.6\nnot really\n").unwrap();
-        let a = Attachment { id: 1, tx_id: "t".into(), file: "ab/abcd.pdf".into(), name: "fatura.pdf".into(), bytes: 20, sha256: "abcd".into(), added: String::new() };
+        let a = Attachment { id: 1, tx_ids: vec!["t".into()], file: "ab/abcd.pdf".into(), name: "fatura.pdf".into(), bytes: 20, sha256: "abcd".into(), added: String::new() };
         assert!(!render_failed(&a, &cache, 160));
         assert_eq!(image_for(&a, &store, &cache, 160), None);
         assert!(render_failed(&a, &cache, 160), "the failure must be remembered");

@@ -1,6 +1,6 @@
-import { ListView } from "std-widgets.slint";
+import { CheckBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Banner, Divider, GhostButton, Icon, IconButton, PrimaryButton } from "widgets.slint";
+import { Banner, Divider, GhostButton, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
 
 // One attached file as the panel lists it.
 export struct AttRow {
@@ -12,6 +12,19 @@ export struct AttRow {
     kind: string,
     has-thumb: bool,
     thumb: image,
+}
+
+// A stored file offered for attaching: what it is and where it is attached already.
+export struct FilePickRow {
+    id: int,
+    name: string,
+    detail: string,
+    kind: string,
+    has-thumb: bool,
+    thumb: image,
+    // "Unattached", or "On Costco · 12 Dec 2026" / "On 3 transactions".
+    note: string,
+    unattached: bool,
 }
 
 // What the preview area shows. `mode` is "image", "text", "none" (no preview for this type) or
@@ -121,21 +134,26 @@ export component PreviewPane inherits Rectangle {
 }
 
 // Side panel for one transaction: preview on top, its files below. Rust owns the list and the
-// preview; this draws them and reports clicks. Delete asks for a second click.
+// preview; this draws them and reports clicks. Taking a file off keeps it on the Attachments
+// page. "Existing…" swaps the preview and list for the stored files, to attach one of them.
 export component AttachmentsPanel inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;
     in property <[AttRow]> rows;
     in property <Preview> preview;
     in property <string> message;
+    in property <[FilePickRow]> pick-rows;
+    in-out property <bool> picking;
+    in-out property <bool> pick-unattached: true;
     callback close();
     callback add();
     callback paste();
     callback select(int);
     callback open-file(int);
-    callback delete(int);
-
-    property <int> confirm-id: -1;
+    callback remove(int);
+    // Search text and whether only unattached files are listed.
+    callback pick-filter(string, bool);
+    callback pick(int);
 
     public function focus-panel() {
         keys.focus();
@@ -156,7 +174,11 @@ export component AttachmentsPanel inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
-                root.close();
+                if root.picking {
+                    root.picking = false;
+                } else {
+                    root.close();
+                }
                 return accept;
             }
             if event.modifiers.control && (event.text == "v" || event.text == "V") {
@@ -185,7 +207,87 @@ export component AttachmentsPanel inherits Rectangle {
             }
             Divider { }
 
-            if root.rows.length == 0: VerticalLayout {
+            if root.picking: VerticalLayout {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 14px;
+                    padding-top: 12px;
+                    spacing: 8px;
+                    Text { horizontal-stretch: 1; text: "ATTACH A STORED FILE"; font-size: Theme.font-xs; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                    GhostButton { text: "Back"; clicked => { root.picking = false; } }
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 10px;
+                    padding-bottom: 6px;
+                    spacing: 12px;
+                    pick-search := InputField {
+                        horizontal-stretch: 1;
+                        icon: Icons.search;
+                        placeholder: "Search file name";
+                        edited(text) => { root.pick-filter(text, root.pick-unattached); }
+                    }
+                    CheckBox {
+                        text: "Unattached only";
+                        checked <=> root.pick-unattached;
+                        toggled => { root.pick-filter(pick-search.text, self.checked); }
+                    }
+                }
+                if root.pick-rows.length == 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    padding: 32px;
+                    Text {
+                        text: root.pick-unattached ? "No unattached files. Untick \"Unattached only\" to see the files other transactions have." : "No files match.";
+                        font-size: Theme.font-sm;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.pick-rows.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for f in root.pick-rows: Rectangle {
+                        height: 62px;
+                        background: pick-touch.has-hover ? Theme.hover : transparent;
+                        pick-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick(f.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                FileTile { kind: f.kind; has-thumb: f.has-thumb; thumb: f.thumb; size: 42px; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 3px;
+                                Text { text: f.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                                Text { text: f.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                Text { text: f.note; font-size: Theme.font-xs; font-weight: 550; color: f.unattached ? Theme.accent : Theme.text-muted; overflow: elide; }
+                            }
+                            if pick-touch.has-hover: VerticalLayout {
+                                alignment: center;
+                                Text { text: "Attach"; font-size: Theme.font-sm; font-weight: 600; color: Theme.accent; }
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.border;
+                            opacity: 0.6;
+                        }
+                    }
+                }
+            }
+
+            if !root.picking && root.rows.length == 0: VerticalLayout {
                 vertical-stretch: 1;
                 alignment: center;
                 padding: 32px;
@@ -196,7 +298,7 @@ export component AttachmentsPanel inherits Rectangle {
                 }
                 Text { text: "No attachments yet"; font-size: Theme.font-md; font-weight: 600; color: Theme.text; horizontal-alignment: center; }
                 Text {
-                    text: "Copy a receipt or a screenshot and press Ctrl+V, or use Add files. Files are copied into Ledgerly's attachments folder.";
+                    text: "Copy a receipt or a screenshot and press Ctrl+V, or use Add files. Files are copied into Ledgerly's attachments folder. Existing attaches a file already in Ledgerly.";
                     font-size: Theme.font-sm;
                     color: Theme.text-muted;
                     horizontal-alignment: center;
@@ -204,14 +306,14 @@ export component AttachmentsPanel inherits Rectangle {
                 }
             }
 
-            if root.rows.length > 0: PreviewPane {
+            if !root.picking && root.rows.length > 0: PreviewPane {
                 vertical-stretch: 3;
                 min-height: 240px;
                 preview: root.preview;
                 open => { root.open-file(root.preview.id); }
             }
 
-            if root.rows.length > 0: ListView {
+            if !root.picking && root.rows.length > 0: ListView {
                 vertical-stretch: 2;
                 min-height: 140px;
                 for a in root.rows: Rectangle {
@@ -237,33 +339,9 @@ export component AttachmentsPanel inherits Rectangle {
                             Text { text: a.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
                             Text { text: a.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
                         }
-                        if root.confirm-id != a.id: VerticalLayout {
+                        VerticalLayout {
                             alignment: center;
-                            IconButton { icon: Icons.trash; danger: true; clicked => { root.confirm-id = a.id; } }
-                        }
-                        if root.confirm-id == a.id: HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout {
-                                alignment: center;
-                                GhostButton { text: "Cancel"; clicked => { root.confirm-id = -1; } }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    height: 30px;
-                                    width: 76px;
-                                    border-radius: Theme.radius-sm;
-                                    background: del-touch.has-hover ? Theme.negative.darker(0.1) : Theme.negative;
-                                    del-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            root.confirm-id = -1;
-                                            root.delete(a.id);
-                                        }
-                                    }
-                                    Text { text: "Delete"; font-size: Theme.font-sm; font-weight: 600; color: Theme.on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                                }
-                            }
+                            IconButton { icon: Icons.close; danger: true; clicked => { root.remove(a.id); } }
                         }
                     }
                     Rectangle {
@@ -300,6 +378,16 @@ export component AttachmentsPanel inherits Rectangle {
                             Icon { data: Icons.paperclip; width: 14px; height: 14px; color: Theme.text-muted; }
                         }
                         Text { text: "Ctrl+V pastes copied files or a screenshot"; font-size: Theme.font-xs; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "Existing…";
+                        clicked => {
+                            root.picking = true;
+                            root.pick-filter("", root.pick-unattached);
+                        }
                     }
                 }
                 PrimaryButton { text: "Add files…"; icon: Icons.plus; clicked => { root.add(); } }

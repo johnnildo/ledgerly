@@ -28,6 +28,10 @@ pub struct AppState {
     /// Attachments page: search words (lower case) and sort direction by transaction date.
     pub all_filter: String,
     pub all_ascending: bool,
+    /// Attachments page: only files on no transaction.
+    pub all_unattached: bool,
+    /// The Attachments page's transaction picker: search words (lower case).
+    pub tx_pick_filter: String,
     /// A background thread is rendering PDF thumbnails for the Attachments page.
     pub thumbs_running: bool,
     pub budget: Budget,
@@ -96,6 +100,8 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         previews_dir: ledgerly_core::paths::cache_dir()?.join("previews"),
         all_filter: String::new(),
         all_ascending: false,
+        all_unattached: false,
+        tx_pick_filter: String::new(),
         thumbs_running: false,
         budget: Budget::new(Month::today()),
         bill_accounts: Vec::new(),
@@ -836,6 +842,79 @@ fn push_attachments(app: &AppWindow, st: &mut AppState, message: String) {
     }
 }
 
+/// Counts the register's paperclips again for these transactions.
+fn recount(st: &mut AppState, tx_ids: &[String]) {
+    for t in tx_ids {
+        let n = st.db.attachments(t).map_or(0, |l| l.len());
+        st.register.set_attachment_count(t, n as i64);
+    }
+}
+
+/// The panel's picker: stored files not on its transaction yet, unattached ones first.
+fn push_file_picker(app: &AppWindow, st: &AppState, text: &str, unattached_only: bool) {
+    let Some(tx_id) = st.att_tx.as_deref() else { return };
+    let list = match st.db.all_attachments() {
+        Ok(l) => l,
+        Err(e) => {
+            app.set_att_message(logged(format!("Could not read the attachments: {e:#}")).into());
+            return;
+        }
+    };
+    let txs = st.register.by_id();
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut shown: Vec<&ledgerly_core::Attachment> = list
+        .iter()
+        .filter(|a| !a.tx_ids.iter().any(|t| t == tx_id))
+        .filter(|a| !unattached_only || a.tx_ids.is_empty())
+        .filter(|a| {
+            let hay = std::iter::once(a.name.to_lowercase())
+                .chain(a.tx_ids.iter().filter_map(|t| txs.get(t.as_str())).map(|t| format!("{} {}", t.payee, t.account).to_lowercase()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect();
+    shown.sort_by(|a, b| b.tx_ids.is_empty().cmp(&a.tx_ids.is_empty()).then_with(|| b.id.cmp(&a.id)));
+    let rows = crate::attachments::pick_rows(&shown, &txs, &st.attachments_dir, &st.previews_dir);
+    app.set_att_pick_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Copies files into Ledgerly without a transaction; returns the message and the last file.
+fn store_files(st: &mut AppState, paths: &[PathBuf]) -> (String, Option<i64>) {
+    let before: std::collections::HashSet<i64> = st.db.all_attachments().unwrap_or_default().into_iter().map(|a| a.id).collect();
+    let (mut added, mut had, mut failed, mut last) = (0, 0, Vec::new(), None);
+    for p in paths {
+        match st.db.store_file(&st.attachments_dir, p) {
+            Ok(a) => {
+                if before.contains(&a.id) { had += 1 } else { added += 1 }
+                last = Some(a.id);
+            }
+            Err(e) => failed.push(logged(format!("{e:#}"))),
+        }
+    }
+    let mut text = match added {
+        0 => String::new(),
+        1 => "Added 1 file. Attach it to its transaction once that is in Ledgerly.".to_string(),
+        n => format!("Added {n} files. Attach them to their transactions once those are in Ledgerly."),
+    };
+    if had > 0 {
+        text = format!("{text} {} already in Ledgerly.", if had == 1 { "1 file was".to_string() } else { format!("{had} files were") });
+    }
+    if !failed.is_empty() {
+        text = format!("{text} Could not add {}: {}", failed.len(), failed.join("; "));
+    }
+    (text.trim().to_string(), last)
+}
+
+/// The Attachments page after files were added there: lists them, previews the last one.
+fn after_store(app: &AppWindow, st: &mut AppState, (message, last): (String, Option<i64>)) {
+    push_all_attachments(app, st);
+    if let Some(id) = last {
+        set_preview(app, st, id);
+    }
+    app.set_all_att_message(message.into());
+}
+
 fn wire_attachments(app: &AppWindow, state: &Shared) {
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_att_opened(move |row| {
@@ -847,6 +926,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         app.set_att_subtitle(
             format!("{} · {} · {}", crate::register::pretty_date(&tx.date), tx.account, money(tx.amount_cents)).into(),
         );
+        app.set_att_picking(false);
         st.att_tx = Some(tx.id);
         push_attachments(&app, st, String::new());
     });
@@ -869,6 +949,7 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let mut guard = s.borrow_mut();
         let paths: Vec<PathBuf> = paths.iter().map(|p| PathBuf::from(p.as_str())).collect();
         let message = attach_files(&mut guard, &paths);
+        app.set_att_picking(false);
         push_attachments(&app, &mut guard, message);
     });
 
@@ -882,7 +963,30 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
             Err(e) => logged(format!("{e:#}")),
         };
         let _ = std::fs::remove_dir_all(&scratch);
+        app.set_att_picking(false);
         push_attachments(&app, &mut guard, message);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_att_pick_filter(move |text, unattached| {
+        let Some(app) = weak.upgrade() else { return };
+        push_file_picker(&app, &s.borrow(), &text, unattached);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_att_pick(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let Some(tx_id) = st.att_tx.clone() else { return };
+        let message = match st.db.link_attachment(i64::from(id), &tx_id).and_then(|_| st.db.attachment(i64::from(id))) {
+            Ok(Some(a)) => format!("Attached \"{}\".", a.name),
+            Ok(None) => String::new(),
+            Err(e) => logged(format!("{e:#}")),
+        };
+        app.set_att_picking(false);
+        set_preview(&app, st, i64::from(id));
+        push_attachments(&app, st, message);
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
@@ -898,7 +1002,8 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let Ok(Some(a)) = st.db.attachment(i64::from(id)) else { return };
         let path = st.attachments_dir.join(&a.file);
         if let Err(e) = crate::platform::open_path(&path) {
-            app.set_att_message(logged(format!("Could not open {}: {e}", a.name)).into());
+            let message = logged(format!("Could not open {}: {e}", a.name));
+            if app.get_att_open() { app.set_att_message(message.into()) } else { app.set_all_att_message(message.into()) }
         }
     });
 
@@ -908,7 +1013,11 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
         match page {
-            3 => push_all_attachments(&app, st),
+            3 => {
+                app.set_all_att_message("".into());
+                push_all_attachments(&app, st);
+                set_preview(&app, st, i64::from(app.get_preview().id));
+            }
             7 => crate::splitwise_ui::show_settings(&app, st),
             8 => {
                 show_reports(&app, st);
@@ -934,10 +1043,11 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
-    app.on_all_att_filter(move |text| {
+    app.on_all_att_filter(move |text, unattached| {
         let Some(app) = weak.upgrade() else { return };
         let mut st = s.borrow_mut();
         st.all_filter = text.trim().to_lowercase();
+        st.all_unattached = unattached;
         push_all_attachments(&app, &mut st);
     });
 
@@ -958,12 +1068,11 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
-    app.on_all_att_goto(move |id| {
+    app.on_all_att_goto(move |tx_id| {
         let Some(app) = weak.upgrade() else { return };
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
-        let Ok(Some(a)) = st.db.attachment(i64::from(id)) else { return };
-        if st.register.visible_index_of(&a.tx_id).is_none() {
+        if st.register.visible_index_of(&tx_id).is_none() {
             // Hidden by the register's search, account pick or uncategorised filter: clear them.
             app.set_reg_search("".into());
             st.register.accounts = None;
@@ -972,19 +1081,118 @@ fn wire_attachments(app: &AppWindow, state: &Shared) {
             push_register(&app, st, took);
             push_side_accounts(&app, st);
         }
-        let Some(row) = st.register.visible_index_of(&a.tx_id) else { return };
+        let Some(row) = st.register.visible_index_of(&tx_id) else { return };
         app.set_page(0);
         app.set_selected(row as i32);
         app.set_list_viewport_y(-(row.saturating_sub(3) as f32 * REGISTER_ROW_HEIGHT));
     });
 
+    let weak = app.as_weak();
+    app.on_all_att_add(move || {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let Some(paths) = rfd::FileDialog::new().set_title("Add files").pick_files() else { return };
+            let list: Vec<slint::SharedString> = paths.iter().map(|p| p.to_string_lossy().as_ref().into()).collect();
+            let _ = weak.upgrade_in_event_loop(move |app| app.invoke_all_att_files_picked(ModelRc::new(VecModel::from(list))));
+        });
+    });
+
     let (weak, s) = (app.as_weak(), state.clone());
-    app.on_att_delete(move |id| {
+    app.on_all_att_files_picked(move |paths| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let paths: Vec<PathBuf> = paths.iter().map(|p| PathBuf::from(p.as_str())).collect();
+        let stored = store_files(&mut guard, &paths);
+        after_store(&app, &mut guard, stored);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_all_att_paste(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let scratch = std::env::temp_dir().join("ledgerly-paste");
+        let stored = match crate::clipboard::paste(&scratch) {
+            Ok(paths) => store_files(&mut guard, &paths),
+            Err(e) => (logged(format!("{e:#}")), None),
+        };
+        let _ = std::fs::remove_dir_all(&scratch);
+        after_store(&app, &mut guard, stored);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_all_att_unlink(move |id, tx_id| {
         let Some(app) = weak.upgrade() else { return };
         let mut guard = s.borrow_mut();
         let st = &mut *guard;
-        let message = match st.db.remove_attachment(&st.attachments_dir, i64::from(id)) {
-            Ok(a) => format!("Deleted \"{}\".", a.name),
+        let message = match st.db.unlink_attachment(i64::from(id), &tx_id) {
+            Ok(a) => {
+                let payee = st.register.by_id().get(tx_id.as_str()).map(|t| t.payee.clone()).filter(|p| !p.is_empty());
+                let off = payee.map_or_else(|| "its transaction".to_string(), |p| format!("\"{p}\""));
+                format!("Took \"{}\" off {off}.{}", a.name, if a.tx_ids.is_empty() { " It stays here, unattached." } else { "" })
+            }
+            Err(e) => logged(format!("{e:#}")),
+        };
+        recount(st, &[tx_id.to_string()]);
+        push_all_attachments(&app, st);
+        set_preview(&app, st, i64::from(id));
+        app.set_all_att_message(message.into());
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_all_att_delete(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let message = match st.db.delete_attachment(&st.attachments_dir, i64::from(id)) {
+            Ok(a) => {
+                recount(st, &a.tx_ids);
+                format!("Deleted \"{}\".", a.name)
+            }
+            Err(e) => logged(format!("{e:#}")),
+        };
+        push_all_attachments(&app, st);
+        set_preview(&app, st, -1);
+        app.set_all_att_message(message.into());
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_all_att_tx_filter(move |text| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut st = s.borrow_mut();
+        st.tx_pick_filter = text.trim().to_lowercase();
+        push_tx_picker(&app, &st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_all_att_tx_toggle(move |tx_id| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let id = i64::from(app.get_preview().id);
+        let Ok(Some(a)) = st.db.attachment(id) else { return };
+        let result = if a.tx_ids.iter().any(|t| t.as_str() == tx_id.as_str()) {
+            st.db.unlink_attachment(id, &tx_id).map(|_| ())
+        } else {
+            st.db.link_attachment(id, &tx_id).map(|_| ())
+        };
+        if let Err(e) = result {
+            app.set_all_att_message(logged(format!("{e:#}")).into());
+        }
+        recount(st, &[tx_id.to_string()]);
+        push_all_attachments(&app, st);
+        set_preview(&app, st, id);
+        push_tx_picker(&app, st);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_att_remove(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut guard = s.borrow_mut();
+        let st = &mut *guard;
+        let Some(tx_id) = st.att_tx.clone() else { return };
+        let message = match st.db.unlink_attachment(i64::from(id), &tx_id) {
+            Ok(a) if a.tx_ids.is_empty() => format!("Took \"{}\" off this transaction. It stays on the Attachments page, unattached.", a.name),
+            Ok(a) => format!("Took \"{}\" off this transaction.", a.name),
             Err(e) => logged(format!("{e:#}")),
         };
         push_attachments(&app, st, message);
@@ -1011,12 +1219,14 @@ fn attach_files(st: &mut AppState, paths: &[PathBuf]) -> String {
 /// Register row height in logical pixels (Theme.row-height), to scroll a row into view.
 pub const REGISTER_ROW_HEIGHT: f32 = 50.0;
 
-/// Shows attachment `id` in the preview (the panel and the Attachments page share it); -1 clears it.
+/// Shows attachment `id` in the preview (the panel and the Attachments page share it), with the
+/// transactions it is on; -1 clears it.
 fn set_preview(app: &AppWindow, st: &AppState, id: i64) {
     use crate::preview::{Kind, image_for, kind, text_for};
     use crate::Preview;
     let Ok(Some(a)) = st.db.attachment(id) else {
         app.set_preview(Preview { id: -1, ..Default::default() });
+        app.set_all_att_links(ModelRc::default());
         return;
     };
     let mut p = Preview { id: a.id as i32, name: a.name.as_str().into(), detail: crate::attachments::detail(&a).into(), ..Default::default() };
@@ -1039,10 +1249,53 @@ fn set_preview(app: &AppWindow, st: &AppState, id: i64) {
         }
     }
     app.set_preview(p);
+    let txs = st.register.by_id();
+    let links: Vec<crate::TxLinkRow> = a
+        .tx_ids
+        .iter()
+        .map(|t| match txs.get(t.as_str()) {
+            Some(tx) => crate::attachments::link_row(tx, true),
+            None => crate::TxLinkRow {
+                tx_id: t.as_str().into(),
+                title: "Transaction not found".into(),
+                detail: "Its source was re-imported without it".into(),
+                ..Default::default()
+            },
+        })
+        .collect();
+    app.set_all_att_links(ModelRc::new(VecModel::from(links)));
 }
 
-/// Fills the Attachments page. PDF thumbnails not rendered yet are drawn on a background
-/// thread, which calls back when done.
+/// The transaction picker for the previewed file: the transactions it is on, then the newest
+/// matches of the search.
+fn push_tx_picker(app: &AppWindow, st: &AppState) {
+    const SHOWN: usize = 200;
+    let Ok(Some(a)) = st.db.attachment(i64::from(app.get_preview().id)) else { return };
+    let words: Vec<&str> = st.tx_pick_filter.split_whitespace().collect();
+    let on: Vec<&ledgerly_core::Tx> = {
+        let txs = st.register.by_id();
+        a.tx_ids.iter().filter_map(|t| txs.get(t.as_str()).copied()).collect()
+    };
+    let rows: Vec<crate::TxLinkRow> = on
+        .iter()
+        .map(|t| crate::attachments::link_row(t, true))
+        .chain(
+            st.register
+                .transactions()
+                .filter(|t| !a.tx_ids.contains(&t.id))
+                .filter(|t| {
+                    let hay = crate::attachments::tx_search_text(t);
+                    words.iter().all(|w| hay.contains(w))
+                })
+                .take(SHOWN)
+                .map(|t| crate::attachments::link_row(t, false)),
+        )
+        .collect();
+    app.set_all_att_tx_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Fills the Attachments page: unattached files first, then by transaction date. PDF
+/// thumbnails not rendered yet are drawn on a background thread, which calls back when done.
 fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
     use crate::preview::{Kind, cached_pdf, kind};
     let list = match st.db.all_attachments() {
@@ -1054,31 +1307,43 @@ fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
     };
     let txs = st.register.by_id();
     let words: Vec<&str> = st.all_filter.split_whitespace().collect();
-    let mut shown: Vec<(&ledgerly_core::Attachment, Option<&ledgerly_core::Tx>)> = list
+    // Each file with the transactions it is on that still exist, the latest first.
+    let mut shown: Vec<(&ledgerly_core::Attachment, Vec<&ledgerly_core::Tx>)> = list
         .iter()
-        .map(|a| (a, txs.get(a.tx_id.as_str()).copied()))
-        .filter(|(a, t)| {
-            let hay = format!("{} {} {}", a.name, t.map_or("", |t| t.payee.as_str()), t.map_or("", |t| t.account.as_str())).to_lowercase();
+        .filter(|a| !st.all_unattached || a.tx_ids.is_empty())
+        .map(|a| {
+            let mut on: Vec<&ledgerly_core::Tx> = a.tx_ids.iter().filter_map(|t| txs.get(t.as_str()).copied()).collect();
+            on.sort_by(|x, y| y.date.cmp(&x.date));
+            (a, on)
+        })
+        .filter(|(a, on)| {
+            let hay = std::iter::once(a.name.clone())
+                .chain(on.iter().map(|t| format!("{} {}", t.payee, t.account)))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             words.iter().all(|w| hay.contains(w))
         })
         .collect();
     let ascending = st.all_ascending;
     shown.sort_by(|(a1, t1), (a2, t2)| {
-        let (d1, d2) = (t1.map(|t| t.date.as_str()), t2.map(|t| t.date.as_str()));
+        let unattached = a2.tx_ids.is_empty().cmp(&a1.tx_ids.is_empty());
+        let (d1, d2) = (t1.first().map(|t| t.date.as_str()), t2.first().map(|t| t.date.as_str()));
         let by_date = match (d1, d2) {
             (Some(x), Some(y)) if ascending => x.cmp(y),
             (Some(x), Some(y)) => y.cmp(x),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
+            // Unattached files: the newest added first.
+            (None, None) => a2.id.cmp(&a1.id),
         };
-        by_date.then_with(|| a1.name.cmp(&a2.name))
+        unattached.then(by_date).then_with(|| a1.name.cmp(&a2.name))
     });
 
     let mut to_render = Vec::new();
     let rows: Vec<crate::AllAttRow> = shown
         .iter()
-        .map(|(a, t)| {
+        .map(|(a, on)| {
             let file = st.attachments_dir.join(&a.file);
             let thumb_path = match kind(&a.name) {
                 Kind::Image => file.is_file().then(|| file.clone()),
@@ -1092,6 +1357,14 @@ fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
                 _ => None,
             };
             let thumb = thumb_path.as_ref().and_then(|p| slint::Image::load_from_path(p).ok());
+            let t = on.first();
+            let more = a.tx_ids.len().saturating_sub(1);
+            let tx_detail = match t {
+                _ if a.tx_ids.is_empty() => "Not on a transaction yet".to_string(),
+                Some(t) if more > 0 => format!("{} · and {more} more", t.account),
+                Some(t) => format!("{} · {}", t.account, if t.category.is_empty() { "Uncategorised" } else { &t.category }),
+                None => String::new(),
+            };
             crate::AllAttRow {
                 id: a.id as i32,
                 name: a.name.as_str().into(),
@@ -1101,20 +1374,23 @@ fn push_all_attachments(app: &AppWindow, st: &mut AppState) {
                 thumb: thumb.unwrap_or_default(),
                 tx_date: t.map(|t| crate::register::pretty_date(&t.date)).unwrap_or_default().into(),
                 tx_payee: t.map(|t| t.payee.clone()).unwrap_or_default().into(),
-                tx_detail: t.map(|t| format!("{} · {}", t.account, if t.category.is_empty() { "Uncategorised" } else { &t.category })).unwrap_or_default().into(),
+                tx_detail: tx_detail.into(),
                 tx_amount: t.map(|t| money(t.amount_cents)).unwrap_or_default().into(),
                 positive: t.is_some_and(|t| t.amount_cents > 0),
                 has_tx: t.is_some(),
+                unattached: a.tx_ids.is_empty(),
             }
         })
         .collect();
     let bytes: i64 = list.iter().map(|a| a.bytes).sum();
-    let tx_count = list.iter().map(|a| a.tx_id.as_str()).collect::<std::collections::HashSet<_>>().len();
+    let tx_count = list.iter().flat_map(|a| a.tx_ids.iter()).collect::<std::collections::HashSet<_>>().len();
+    let unattached = list.iter().filter(|a| a.tx_ids.is_empty()).count();
     app.set_all_att_summary(
         format!(
-            "{} on {} · {}",
+            "{} on {}{} · {}",
             if list.len() == 1 { "1 attachment".to_string() } else { format!("{} attachments", list.len()) },
             transactions(tx_count as i64),
+            if unattached > 0 { format!(" · {unattached} unattached") } else { String::new() },
             crate::attachments::human_bytes(bytes)
         )
         .into(),
@@ -2751,16 +3027,16 @@ fn wire_delete(app: &AppWindow, state: &Shared) {
         let what = app.get_del_title().trim_start_matches("Delete ").trim_end_matches('?').to_string();
         let other = st.register.link_of(&id).map(|(o, _)| o.clone()).filter(|_| app.get_del_both() && !app.get_del_other().is_empty());
         let result = match &other {
-            Some(o) => st.db.delete_transaction(o).and_then(|_| st.db.delete_transaction(&id)),
+            Some(o) => st.db.delete_transaction(o).and_then(|a| Ok(a + st.db.delete_transaction(&id)?)),
             None => st.db.delete_transaction(&id),
         };
         match result {
-            Ok(()) => {
+            Ok(files) => {
                 st.delete_tx = None;
                 app.set_del_open(false);
                 app.set_selected(-1);
                 after_import(&app, st);
-                crate::notice::show(&app, format!("Deleted {what}.").into());
+                crate::notice::show(&app, format!("Deleted {what}.{}", kept_files(files)).into());
             }
             Err(e) => app.set_del_message(logged(format!("Not deleted: {e:#}")).into()),
         }
@@ -2940,29 +3216,41 @@ fn set_marked_category(st: &mut AppState, category: &str) -> String {
     text
 }
 
+/// After a delete: where the deleted transactions' attachments went.
+fn kept_files(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => " The attached file stays on the Attachments page.".to_string(),
+        n => format!(" The {n} attached files stay on the Attachments page."),
+    }
+}
+
 /// Deletes the picked rows after the confirmation, with the other sides of their transfers
-/// when the box is ticked. A row that cannot go (attachments, a part of a split) stays.
+/// when the box is ticked. A row that cannot go (a part of a split) stays.
 fn delete_marked(app: &AppWindow, st: &mut AppState) {
     let ids = std::mem::take(&mut st.delete_many);
     let both = app.get_del_both() && !app.get_del_other().is_empty();
     let by_id = st.register.by_id().into_iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<HashMap<String, Tx>>();
-    let mut deleted = 0;
+    let (mut deleted, mut files) = (0, 0);
     let mut failed: Vec<String> = Vec::new();
     for id in &ids {
         let other = st.register.link_of(id).map(|(o, _)| o.clone()).filter(|o| both && !ids.contains(o));
         let result = match &other {
-            Some(o) => st.db.delete_transaction(o).and_then(|_| st.db.delete_transaction(id)),
+            Some(o) => st.db.delete_transaction(o).and_then(|a| Ok(a + st.db.delete_transaction(id)?)),
             None => st.db.delete_transaction(id),
         };
         match result {
-            Ok(()) => deleted += 1,
+            Ok(n) => {
+                deleted += 1;
+                files += n;
+            }
             Err(e) => failed.push(format!("{} ({e:#})", by_id.get(id).map_or(id.as_str(), |t| if t.payee.is_empty() { t.date.as_str() } else { t.payee.as_str() }))),
         }
     }
     app.set_del_open(false);
     app.set_selected(-1);
     after_import(app, st);
-    let mut text = format!("Deleted {}.", plural(deleted, "transaction"));
+    let mut text = format!("Deleted {}.{}", plural(deleted, "transaction"), kept_files(files));
     if !failed.is_empty() {
         text = logged(format!("{text} Kept: {}.", failed.join("; ")));
     }

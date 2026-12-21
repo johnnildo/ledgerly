@@ -3,8 +3,8 @@ import { CheckBox, ComboBox, ListView, Palette, Switch } from "std-widgets.slint
 import { Theme, Icons } from "theme.slint";
 import { Banner, Card, CategoryChip, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, MenuButton, MenuItem, NavItem, PrimaryButton, StatCard, TipLayer, TipUi, InfoTip } from "widgets.slint";
 import { CategoryPicker, PickRow } from "category-picker.slint";
-import { AttachmentsPanel, AttRow, Preview } from "attachments-panel.slint";
-import { AttachmentsPage, AllAttRow } from "attachments-page.slint";
+import { AttachmentsPanel, AttRow, FilePickRow, Preview } from "attachments-panel.slint";
+import { AttachmentsPage, AllAttRow, TxLinkRow } from "attachments-page.slint";
 import { BudgetPage, BudgetDetail, BudgetUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, ExpectedMonth } from "budget-page.slint";
 import { BillsPage, BillFields, BillsUi, BillRow, SharedRow } from "bills-page.slint";
 import { CashflowPage, CashflowUi, FlowRow } from "cashflow-page.slint";
@@ -274,6 +274,12 @@ export component AppWindow inherits Window {
     callback att-add();
     callback att-files-picked([string]);
     callback att-paste();
+    // The panel's picker of stored files ("Existing…").
+    in property <[FilePickRow]> att-pick-rows;
+    in-out property <bool> att-picking;
+    in-out property <bool> att-pick-unattached: true;
+    callback att-pick-filter(string, bool);
+    callback att-pick(int);
 
     // The attachment being previewed, in the transaction panel or on the Attachments page.
     in property <Preview> preview: { id: -1 };
@@ -284,16 +290,29 @@ export component AppWindow inherits Window {
     in property <[AllAttRow]> all-att-rows;
     in property <string> all-att-summary;
     in property <bool> all-att-sort-ascending: false;
-    callback all-att-filter(string);
+    in property <[TxLinkRow]> all-att-links;
+    in property <string> all-att-message;
+    in-out property <bool> all-att-unattached;
+    in property <[TxLinkRow]> all-att-tx-rows;
+    in-out property <bool> all-att-tx-picking;
+    callback all-att-filter(string, bool);
     callback all-att-sort();
-    callback all-att-goto(int);
+    callback all-att-goto(string);
     callback all-att-thumbs-ready();
+    callback all-att-add();
+    callback all-att-files-picked([string]);
+    callback all-att-paste();
+    callback all-att-unlink(int, string);
+    callback all-att-delete(int);
+    callback all-att-tx-filter(string);
+    callback all-att-tx-toggle(string);
     callback page-shown(int);
     changed page => { root.page-shown(root.page); }
 
     // Register search text, so going to a transaction can clear it.
     in-out property <string> reg-search;
-    callback att-delete(int);
+    // Takes a file off the panel's transaction.
+    callback att-remove(int);
     out property <length> probe-attach-x: att-header.absolute-position.x + att-header.width / 2;
     // The middle of a row's tag button: the end of the description column.
     out property <length> probe-tag-x: acc-header.absolute-position.x - root.gap - 12px;
@@ -1530,15 +1549,28 @@ export component AppWindow inherits Window {
                 // ---- Attachments ----
                 AttachmentsPage {
                     visible: root.page == 3;
+                    width: 100%;
+                    height: 100%;
                     rows: root.all-att-rows;
                     summary: root.all-att-summary;
                     sort-ascending: root.all-att-sort-ascending;
                     preview: root.preview;
-                    filter-changed(text) => { root.all-att-filter(text); }
+                    links: root.all-att-links;
+                    message: root.all-att-message;
+                    unattached-only <=> root.all-att-unattached;
+                    tx-rows: root.all-att-tx-rows;
+                    tx-picking <=> root.all-att-tx-picking;
+                    filter-changed(text, unattached) => { root.all-att-filter(text, unattached); }
                     toggle-sort => { root.all-att-sort(); }
                     select(id) => { root.preview-select(id); }
                     open-file(id) => { root.preview-open(id); }
-                    go-to-transaction(id) => { root.all-att-goto(id); }
+                    go-to-transaction(tx) => { root.all-att-goto(tx); }
+                    add-files => { root.all-att-add(); }
+                    paste => { root.all-att-paste(); }
+                    unlink(id, tx) => { root.all-att-unlink(id, tx); }
+                    delete-file(id) => { root.all-att-delete(id); }
+                    tx-filter(text) => { root.all-att-tx-filter(text); }
+                    tx-toggle(tx) => { root.all-att-tx-toggle(tx); }
                 }
 
                 // ---- Budget ----
@@ -2514,13 +2546,18 @@ export component AppWindow inherits Window {
             rows: root.att-rows;
             message: root.att-message;
             preview: root.preview;
+            pick-rows: root.att-pick-rows;
+            picking <=> root.att-picking;
+            pick-unattached <=> root.att-pick-unattached;
+            pick-filter(text, unattached) => { root.att-pick-filter(text, unattached); }
+            pick(id) => { root.att-pick(id); }
             select(id) => { root.preview-select(id); }
             init => { self.focus-panel(); }
             close => { root.att-open = false; }
             add => { root.att-add(); }
             paste => { root.att-paste(); }
             open-file(id) => { root.preview-open(id); }
-            delete(id) => { root.att-delete(id); }
+            remove(id) => { root.att-remove(id); }
         }
     }
 

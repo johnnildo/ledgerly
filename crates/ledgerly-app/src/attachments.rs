@@ -1,7 +1,8 @@
 //! Rows for the attachments panel.
 
-use crate::AttRow;
-use ledgerly_core::Attachment;
+use crate::{AttRow, FilePickRow, TxLinkRow};
+use ledgerly_core::{Attachment, Tx};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// "820 B", "48 KB", "1.2 MB".
@@ -57,6 +58,65 @@ pub fn rows(list: &[Attachment], store: &Path, previews: &Path) -> Vec<AttRow> {
         .collect()
 }
 
+/// Rows for the panel's picker of stored files: what each is and where it is attached.
+pub fn pick_rows(list: &[&Attachment], txs: &HashMap<&str, &Tx>, store: &Path, previews: &Path) -> Vec<FilePickRow> {
+    let owned: Vec<Attachment> = list.iter().map(|a| (*a).clone()).collect();
+    rows(&owned, store, previews)
+        .into_iter()
+        .zip(list)
+        .map(|(r, a)| {
+            let on: Vec<&Tx> = a.tx_ids.iter().filter_map(|t| txs.get(t.as_str()).copied()).collect();
+            let note = match (a.tx_ids.len(), on.first()) {
+                (0, _) => "Unattached".to_string(),
+                (1, Some(t)) => format!("On {} · {}", if t.payee.is_empty() { "(no payee)" } else { &t.payee }, crate::register::pretty_date(&t.date)),
+                (1, None) => "On a transaction that is gone".to_string(),
+                (n, _) => format!("On {n} transactions"),
+            };
+            FilePickRow {
+                id: r.id,
+                name: r.name,
+                detail: r.detail,
+                kind: r.kind,
+                has_thumb: r.has_thumb,
+                thumb: r.thumb,
+                note: note.into(),
+                unattached: a.tx_ids.is_empty(),
+            }
+        })
+        .collect()
+}
+
+/// A transaction as the Attachments page lists it beside a file, or in its picker.
+pub fn link_row(t: &Tx, on: bool) -> TxLinkRow {
+    TxLinkRow {
+        tx_id: t.id.as_str().into(),
+        title: format!("{} · {}", crate::register::pretty_date(&t.date), if t.payee.is_empty() { "(no payee)" } else { &t.payee }).into(),
+        detail: format!("{} · {}", t.account, if t.category.is_empty() { "Uncategorised" } else { &t.category }).into(),
+        amount: crate::register::money(t.amount_cents).into(),
+        positive: t.amount_cents > 0,
+        on,
+    }
+}
+
+/// What the transaction picker's search looks in, lower case: dates as stored and as shown,
+/// payee, account, category, memo, and the amount with and without its thousands commas.
+pub fn tx_search_text(t: &Tx) -> String {
+    let cents = t.amount_cents.unsigned_abs();
+    format!(
+        "{} {} {} {} {} {} {} {}.{:02}",
+        t.date,
+        crate::register::pretty_date(&t.date),
+        t.payee,
+        t.account,
+        t.category,
+        t.memo,
+        crate::register::money(t.amount_cents),
+        cents / 100,
+        cents % 100
+    )
+    .to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +128,14 @@ mod tests {
         assert_eq!(human_bytes(1_258_291), "1.2 MB");
         assert_eq!(added_on("2026-11-18T14:05:00-05:00"), "18 Nov 2026");
         assert_eq!(extension("Receipt.JPEG"), "jpeg");
+    }
+
+    #[test]
+    fn the_picker_finds_an_amount_however_it_is_typed() {
+        let t = Tx { date: "2026-12-18".into(), payee: "Trade".into(), account: "Brokerage".into(), amount_cents: -123_456, ..Default::default() };
+        let hay = tx_search_text(&t);
+        for typed in ["1234.56", "1,234.56", "2026-12", "18 dec", "brokerage"] {
+            assert!(hay.contains(typed), "{typed} not in {hay}");
+        }
     }
 }

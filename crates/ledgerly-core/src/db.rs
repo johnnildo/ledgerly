@@ -215,6 +215,34 @@ const MIGRATIONS: &[&str] = &[
          amount_cents INTEGER NOT NULL,
          PRIMARY KEY (bill_id, due)
      );",
+    // 21: attachment files on their own, so a file can be kept without a transaction (a receipt
+    // that comes before its bank row, a file taken off its last transaction). `attachments` now
+    // only links a file to a transaction; link ids are kept, files take the first link's name.
+    "CREATE TABLE files (
+         id      INTEGER PRIMARY KEY,
+         file    TEXT NOT NULL,
+         name    TEXT NOT NULL,
+         bytes   INTEGER NOT NULL,
+         sha256  TEXT NOT NULL UNIQUE,
+         added   TEXT NOT NULL
+     );
+     INSERT INTO files (file, name, bytes, sha256, added)
+         SELECT file, name, bytes, sha256, added FROM attachments a
+         WHERE a.id = (SELECT MIN(b.id) FROM attachments b WHERE b.sha256 = a.sha256)
+         ORDER BY a.id;
+     CREATE TABLE attachments_v2 (
+         id      INTEGER PRIMARY KEY,
+         tx_id   TEXT NOT NULL,
+         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+         added   TEXT NOT NULL,
+         UNIQUE (tx_id, file_id)
+     );
+     INSERT INTO attachments_v2 (id, tx_id, file_id, added)
+         SELECT a.id, a.tx_id, f.id, a.added FROM attachments a JOIN files f ON f.sha256 = a.sha256;
+     DROP TABLE attachments;
+     ALTER TABLE attachments_v2 RENAME TO attachments;
+     CREATE INDEX attachments_tx ON attachments(tx_id);
+     CREATE INDEX attachments_file ON attachments(file_id);",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
@@ -237,7 +265,7 @@ pub struct NewTx {
 }
 
 /// A stored transaction; `category` is the current name ("" when uncategorised).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tx {
     pub id: String,
     pub source: String,
@@ -318,11 +346,13 @@ pub struct Category {
     pub protected: bool,
 }
 
-/// A file attached to a transaction. `file` is relative to the attachments folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A stored file, attached to transactions or to none. `file` is relative to the attachments
+/// folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attachment {
     pub id: i64,
-    pub tx_id: String,
+    /// The transactions it is attached to, in the order they got it; empty when unattached.
+    pub tx_ids: Vec<String>,
     pub file: String,
     /// The original file name, shown to the user.
     pub name: String,
@@ -330,6 +360,11 @@ pub struct Attachment {
     pub sha256: String,
     /// When it was added, RFC 3339.
     pub added: String,
+}
+
+/// Now, local time, as RFC 3339: when a file was stored or attached.
+fn now() -> String {
+    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -473,10 +508,15 @@ fn resolve_category(conn: &Connection, name: &str, stats: &mut ImportStats) -> R
     Ok(Some(conn.last_insert_rowid()))
 }
 
+/// Selects a file with its transactions, for `attachment_row`.
+const FILE_COLUMNS: &str = "SELECT f.id, (SELECT group_concat(tx_id, char(31)) FROM (SELECT tx_id FROM attachments WHERE file_id = f.id ORDER BY id)),
+            f.file, f.name, f.bytes, f.sha256, f.added FROM files f";
+
 fn attachment_row(r: &rusqlite::Row) -> rusqlite::Result<Attachment> {
+    let tx_ids: Option<String> = r.get(1)?;
     Ok(Attachment {
         id: r.get(0)?,
-        tx_id: r.get(1)?,
+        tx_ids: tx_ids.map(|t| t.split('\u{1f}').map(str::to_string).collect()).unwrap_or_default(),
         file: r.get(2)?,
         name: r.get(3)?,
         bytes: r.get(4)?,
@@ -936,9 +976,9 @@ impl Db {
         Ok(id)
     }
 
-    /// Copies `src` into the attachments folder `store` and links it to transaction `tx_id`.
-    /// Attaching the same file to the same transaction again returns the existing attachment.
-    pub fn add_attachment(&self, store: &Path, tx_id: &str, src: &Path) -> Result<Attachment> {
+    /// Copies `src` into the attachments folder `store`, attached to nothing yet. A file
+    /// already stored (same content) is returned as it is.
+    pub fn store_file(&self, store: &Path, src: &Path) -> Result<Attachment> {
         ensure!(src.is_file(), "{} is not a file", src.display());
         let sha = sha256_file(src)?;
         let ext = src
@@ -949,6 +989,8 @@ impl Db {
             Some(e) => format!("{}/{sha}.{e}", &sha[..2]),
             None => format!("{}/{sha}", &sha[..2]),
         };
+        let existing: Option<String> = self.conn.query_row("SELECT file FROM files WHERE sha256 = ?1", params![sha], |r| r.get(0)).optional()?;
+        let file = existing.unwrap_or(file);
         let dest = store.join(&file);
         if !dest.exists() {
             let dir = dest.parent().expect("has a parent");
@@ -960,39 +1002,49 @@ impl Db {
         }
         let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
         let bytes = std::fs::metadata(&dest)?.len() as i64;
-        let added = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
         self.conn.execute(
-            "INSERT OR IGNORE INTO attachments (tx_id, file, name, bytes, sha256, added) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![tx_id, file, name, bytes, sha, added],
+            "INSERT OR IGNORE INTO files (file, name, bytes, sha256, added) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![file, name, bytes, sha, now()],
         )?;
-        self.conn
-            .query_row(
-                "SELECT id, tx_id, file, name, bytes, sha256, added FROM attachments WHERE tx_id = ?1 AND sha256 = ?2",
-                params![tx_id, sha],
-                attachment_row,
-            )
-            .map_err(Into::into)
+        self.conn.query_row(&format!("{FILE_COLUMNS} WHERE f.sha256 = ?1"), params![sha], attachment_row).map_err(Into::into)
     }
 
-    /// The attachments of one transaction, oldest first.
+    /// Copies `src` into the attachments folder `store` and attaches it to transaction `tx_id`.
+    /// Attaching the same file to the same transaction again changes nothing.
+    pub fn add_attachment(&self, store: &Path, tx_id: &str, src: &Path) -> Result<Attachment> {
+        let a = self.store_file(store, src)?;
+        self.link_attachment(a.id, tx_id)?;
+        Ok(self.attachment(a.id)?.expect("just stored"))
+    }
+
+    /// Attaches stored file `id` to transaction `tx_id`; false if it already was.
+    pub fn link_attachment(&self, id: i64, tx_id: &str) -> Result<bool> {
+        ensure!(self.attachment(id)?.is_some(), "attachment {id} not found");
+        let n = self.conn.execute("INSERT OR IGNORE INTO attachments (tx_id, file_id, added) VALUES (?1, ?2, ?3)", params![tx_id, id, now()])?;
+        Ok(n > 0)
+    }
+
+    /// Takes file `id` off transaction `tx_id`. The file stays, unattached once nothing has it.
+    pub fn unlink_attachment(&self, id: i64, tx_id: &str) -> Result<Attachment> {
+        let n = self.conn.execute("DELETE FROM attachments WHERE file_id = ?1 AND tx_id = ?2", params![id, tx_id])?;
+        ensure!(n == 1, "that file is not attached to this transaction");
+        Ok(self.attachment(id)?.expect("files outlive their links"))
+    }
+
+    /// The files attached to one transaction, in the order they were attached.
     pub fn attachments(&self, tx_id: &str) -> Result<Vec<Attachment>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, tx_id, file, name, bytes, sha256, added FROM attachments WHERE tx_id = ?1 ORDER BY id")?;
+        let mut stmt = self.conn.prepare(&format!("{FILE_COLUMNS} JOIN attachments l ON l.file_id = f.id WHERE l.tx_id = ?1 ORDER BY l.id"))?;
         let rows = stmt.query_map(params![tx_id], attachment_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
 
     pub fn attachment(&self, id: i64) -> Result<Option<Attachment>> {
-        Ok(self
-            .conn
-            .query_row("SELECT id, tx_id, file, name, bytes, sha256, added FROM attachments WHERE id = ?1", params![id], attachment_row)
-            .optional()?)
+        Ok(self.conn.query_row(&format!("{FILE_COLUMNS} WHERE f.id = ?1"), params![id], attachment_row).optional()?)
     }
 
-    /// Every attachment, oldest first.
+    /// Every stored file, attached or not, oldest first.
     pub fn all_attachments(&self) -> Result<Vec<Attachment>> {
-        let mut stmt = self.conn.prepare("SELECT id, tx_id, file, name, bytes, sha256, added FROM attachments ORDER BY id")?;
+        let mut stmt = self.conn.prepare(&format!("{FILE_COLUMNS} ORDER BY f.id"))?;
         let rows = stmt.query_map([], attachment_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
     }
@@ -1004,20 +1056,14 @@ impl Db {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    /// Unlinks an attachment; its file is deleted once no transaction uses it any more.
-    pub fn remove_attachment(&self, store: &Path, id: i64) -> Result<Attachment> {
-        let a = self
-            .conn
-            .query_row("SELECT id, tx_id, file, name, bytes, sha256, added FROM attachments WHERE id = ?1", params![id], attachment_row)
-            .optional()?
-            .with_context(|| format!("attachment {id} not found"))?;
-        self.conn.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
-        let still_used: i64 = self.conn.query_row("SELECT COUNT(*) FROM attachments WHERE file = ?1", params![a.file], |r| r.get(0))?;
-        if still_used == 0 {
-            let path = store.join(&a.file);
-            if path.exists() {
-                std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
-            }
+    /// Deletes stored file `id`: off every transaction, and off the disk.
+    pub fn delete_attachment(&self, store: &Path, id: i64) -> Result<Attachment> {
+        let a = self.attachment(id)?.with_context(|| format!("attachment {id} not found"))?;
+        self.conn.execute("DELETE FROM attachments WHERE file_id = ?1", params![id])?;
+        self.conn.execute("DELETE FROM files WHERE id = ?1", params![id])?;
+        let path = store.join(&a.file);
+        if path.exists() {
+            std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
         }
         Ok(a)
     }
@@ -1181,11 +1227,9 @@ impl Db {
         Ok(n)
     }
 
-    /// Deletes one transaction. Refused while it has attachments, so no file is left without a
-    /// transaction by accident.
-    pub fn delete_transaction(&self, tx_id: &str) -> Result<()> {
-        let files: i64 = self.conn.query_row("SELECT COUNT(*) FROM attachments WHERE tx_id = ?1", params![tx_id], |r| r.get(0))?;
-        ensure!(files == 0, "it has {files} attachment(s); remove them first");
+    /// Deletes one transaction. Its attached files (and its parts') stay, unattached unless
+    /// another transaction has them; returns how many it had.
+    pub fn delete_transaction(&self, tx_id: &str) -> Result<usize> {
         ensure!(crate::splits::parent_of(&self.conn, tx_id)?.is_none(), "it is a part of a split; change or delete the whole transaction");
         crate::splits::drop_parts(&self.conn, tx_id)?;
         // The other side of a transfer stays, unlinked.
@@ -1193,7 +1237,7 @@ impl Db {
         self.conn.execute("DELETE FROM tx_labels WHERE tx_id = ?1", params![tx_id])?;
         let n = self.conn.execute("DELETE FROM transactions WHERE id = ?1", params![tx_id])?;
         ensure!(n == 1, "transaction {tx_id} not found");
-        Ok(())
+        Ok(self.conn.execute("DELETE FROM attachments WHERE tx_id = ?1", params![tx_id])?)
     }
 }
 
@@ -1384,7 +1428,7 @@ mod tests {
     }
 
     #[test]
-    fn attachments_are_stored_once_and_deleted_when_unused() {
+    fn files_are_stored_once_and_kept_when_taken_off() {
         let db = Db::open_in_memory().unwrap();
         let dir = std::env::temp_dir().join(format!("ledgerly-att-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1394,19 +1438,59 @@ mod tests {
         std::fs::write(&receipt, b"%PDF-1.4 fake receipt").unwrap();
 
         let a = db.add_attachment(&store, "tx1", &receipt).unwrap();
-        assert_eq!((a.name.as_str(), a.bytes), ("Receipt Costco.PDF", 21));
+        assert_eq!((a.name.as_str(), a.bytes, a.tx_ids.clone()), ("Receipt Costco.PDF", 21, vec!["tx1".to_string()]));
         assert!(a.file.ends_with(".pdf") && store.join(&a.file).is_file());
-        assert_eq!(db.add_attachment(&store, "tx1", &receipt).unwrap().id, a.id, "same file twice is one attachment");
+        assert_eq!(db.add_attachment(&store, "tx1", &receipt).unwrap(), a, "same file twice is one attachment");
         let b = db.add_attachment(&store, "tx2", &receipt).unwrap();
-        assert_eq!(b.file, a.file, "stored once for both transactions");
+        assert_eq!((b.id, b.tx_ids.len()), (a.id, 2), "one file on both transactions");
         assert_eq!(db.attachment_counts().unwrap().get("tx1"), Some(&1));
 
-        db.remove_attachment(&store, a.id).unwrap();
-        assert!(store.join(&b.file).is_file(), "still used by tx2");
-        db.remove_attachment(&store, b.id).unwrap();
-        assert!(!store.join(&b.file).exists(), "deleted with its last link");
+        db.unlink_attachment(a.id, "tx1").unwrap();
+        assert!(db.unlink_attachment(a.id, "tx1").is_err(), "already off");
+        let kept = db.unlink_attachment(a.id, "tx2").unwrap();
+        assert!(kept.tx_ids.is_empty() && store.join(&kept.file).is_file(), "kept, unattached");
         assert!(db.attachments("tx1").unwrap().is_empty());
+        assert_eq!(db.all_attachments().unwrap(), std::slice::from_ref(&kept));
+        assert!(db.link_attachment(a.id, "tx3").unwrap());
+        assert!(!db.link_attachment(a.id, "tx3").unwrap(), "already on it");
+        assert!(db.link_attachment(999, "tx3").is_err());
+
+        // Stored without a transaction, then attached; deleting takes it off everything.
+        let note = inbox.join("note.txt");
+        std::fs::write(&note, "trade confirmation").unwrap();
+        let n = db.store_file(&store, &note).unwrap();
+        assert!(n.tx_ids.is_empty() && n.id != a.id);
+        assert_eq!(db.store_file(&store, &note).unwrap().id, n.id);
+        db.link_attachment(n.id, "tx3").unwrap();
+        assert_eq!(db.attachments("tx3").unwrap().iter().map(|f| f.id).collect::<Vec<_>>(), [a.id, n.id]);
+        db.delete_attachment(&store, n.id).unwrap();
+        assert!(!store.join(&n.file).exists() && db.attachment(n.id).unwrap().is_none());
+        assert_eq!(db.attachments("tx3").unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_20_attachments_become_files_and_links() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE attachments; DROP TABLE files;
+                 CREATE TABLE attachments (id INTEGER PRIMARY KEY, tx_id TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL,
+                     bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, added TEXT NOT NULL, UNIQUE (tx_id, sha256));
+                 INSERT INTO attachments VALUES (4, 'a', 'aa/aa.pdf', 'bill.pdf', 10, 'aa', '2026-01-01T00:00:00-05:00');
+                 INSERT INTO attachments VALUES (7, 'b', 'aa/aa.pdf', 'bill.pdf', 10, 'aa', '2026-01-02T00:00:00-05:00');
+                 INSERT INTO attachments VALUES (9, 'b', 'bb/bb.jpg', 'photo.jpg', 20, 'bb', '2026-01-03T00:00:00-05:00');
+                 PRAGMA user_version = 20;",
+            )
+            .unwrap();
+        let conn = std::mem::replace(&mut db.conn, Connection::open_in_memory().unwrap());
+        let db = Db::init(conn).unwrap();
+        let all = db.all_attachments().unwrap();
+        assert_eq!(all.iter().map(|a| (a.name.as_str(), a.tx_ids.join(","))).collect::<Vec<_>>(), [("bill.pdf", "a,b".to_string()), ("photo.jpg", "b".to_string())]);
+        assert_eq!(all[0].added, "2026-01-01T00:00:00-05:00");
+        assert_eq!(db.attachments("b").unwrap().iter().map(|a| a.file.as_str()).collect::<Vec<_>>(), ["aa/aa.pdf", "bb/bb.jpg"]);
+        let link_ids: Vec<i64> = db.conn.prepare("SELECT id FROM attachments ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(link_ids, [4, 7, 9]);
     }
 
     #[test]
@@ -1423,7 +1507,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_transaction_unless_it_has_attachments() {
+    fn deleting_a_transaction_keeps_its_files() {
         let mut db = Db::open_in_memory().unwrap();
         db.replace_source("t", &[tx("a", "2026-01-01", "Food"), tx("b", "2026-01-02", "Food")]).unwrap();
         let dir = std::env::temp_dir().join(format!("ledgerly-delete-{}", std::process::id()));
@@ -1431,10 +1515,12 @@ mod tests {
         let file = dir.join("receipt.txt");
         std::fs::write(&file, "x").unwrap();
         db.add_attachment(&dir.join("store"), "b", &file).unwrap();
-        db.delete_transaction("a").unwrap();
-        assert!(db.delete_transaction("b").is_err(), "a transaction with attachments stays");
+        assert_eq!(db.delete_transaction("a").unwrap(), 0);
+        assert_eq!(db.delete_transaction("b").unwrap(), 1);
         assert!(db.delete_transaction("a").is_err(), "already gone");
-        assert_eq!(db.all_transactions().unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert!(db.all_transactions().unwrap().is_empty());
+        let kept = db.all_attachments().unwrap();
+        assert!(kept.len() == 1 && kept[0].tx_ids.is_empty(), "the file stays, unattached");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

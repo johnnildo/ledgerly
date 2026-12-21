@@ -867,7 +867,8 @@ pub fn run(dir: &Path) -> Result<()> {
     lab.invoke_delete_confirm();
     ensure!(lab.get_lines().row_count() == 2 && state.borrow().register.own_labels(&four_ids[0]).is_empty(), "the test label is gone: {}", app.get_notice());
 
-    // Attachments: the paperclip opens the panel; files picked are copied in; delete removes one.
+    // Attachments: the paperclip opens the panel; files picked are copied in; × takes one off
+    // (the file stays, unattached), and "Existing…" puts it back.
     let inbox = work.join("inbox");
     std::fs::create_dir_all(&inbox)?;
     let photo = inbox.join("Receipt photo.png");
@@ -892,22 +893,78 @@ pub fn run(dir: &Path) -> Result<()> {
     app.invoke_preview_select(second);
     println!("   preview {:?} ({}) | render {}", app.get_preview().name, app.get_preview().mode, ms(shot("20b-attachments-pdf.png")?));
     let first = app.get_att_rows().row_data(0).context("no attachment row")?.id;
-    app.invoke_att_delete(first);
-    ensure!(app.get_att_rows().row_count() == 1 && app.get_rows().row_data(0).is_some_and(|r| r.attachments == 1), "delete did not remove one");
-    ensure!(std::fs::read_dir(&att_dir)?.flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten()).count() == 1, "deleted file still on disk");
-    println!("   deleted one: {}", app.get_att_message());
+    let stored = || std::fs::read_dir(&att_dir).map(|d| d.flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten()).count()).unwrap_or(0);
+    app.invoke_att_remove(first);
+    ensure!(app.get_att_rows().row_count() == 1 && app.get_rows().row_data(0).is_some_and(|r| r.attachments == 1), "× did not take one off");
+    ensure!(stored() == 2, "the file taken off should stay on disk");
+    println!("   took one off: {}", app.get_att_message());
+    app.set_att_picking(true);
+    app.invoke_att_pick_filter("".into(), true);
+    ensure!(app.get_att_pick_rows().row_count() == 1 && app.get_att_pick_rows().row_data(0).is_some_and(|r| r.id == first && r.unattached), "the picker should offer the unattached file");
+    app.invoke_att_pick_filter("".into(), false);
+    ensure!(app.get_att_pick_rows().row_count() == 1, "the file already on this transaction is not offered");
+    println!("   existing files: render {}", ms(shot("20c-attachments-existing.png")?));
+    app.invoke_att_pick(first);
+    ensure!(!app.get_att_picking() && app.get_att_rows().row_count() == 2 && app.get_rows().row_data(0).is_some_and(|r| r.attachments == 2), "picking did not attach it: {}", app.get_att_message());
+    println!("   attached again: {}", app.get_att_message());
+    app.invoke_att_remove(first);
+    ensure!(app.get_att_rows().row_count() == 1, "× did not take it off again");
     press(&window, Key::Escape);
     ensure!(!app.get_att_open(), "Escape did not close the panel");
     println!("   register with a paperclip: render {}", ms(shot("21-register-paperclip.png")?));
 
-    // Attachments page: lists everything, previews, and jumps back to the transaction.
+    // Attachments page: lists everything, unattached files first, previews, attaches files to
+    // transactions, and jumps back to a transaction.
     app.set_page(3);
     // The window runs `changed page` from its event loop, which a headless run does not have.
     app.invoke_page_shown(3);
-    ensure!(app.get_all_att_rows().row_count() >= 1, "Attachments page is empty");
-    let listed = app.get_all_att_rows().row_data(0).context("no row")?;
-    app.invoke_preview_select(listed.id);
+    app.set_notice("".into());
+    ensure!(app.get_all_att_rows().row_count() == 2, "Attachments page should list both files");
+    let loose = app.get_all_att_rows().row_data(0).context("no row")?;
+    ensure!(loose.unattached && loose.id == first, "the unattached file should come first");
+    ensure!(app.get_all_att_summary().contains("1 unattached"), "summary: {}", app.get_all_att_summary());
+    let listed = app.get_all_att_rows().row_data(1).context("no second row")?;
+    ensure!(listed.has_tx, "the statement should be on its transaction");
+    app.invoke_preview_select(loose.id);
+    ensure!(app.get_all_att_links().row_count() == 0, "an unattached file lists no transaction");
+    app.set_all_att_unattached(true);
+    app.invoke_all_att_filter("".into(), true);
+    ensure!(app.get_all_att_rows().row_count() == 1, "Unattached only should leave one row");
     println!("22 attachments page: {} | preview {:?} | render {}", app.get_all_att_summary(), app.get_preview().name, ms(shot("22-attachments-page.png")?));
+    app.set_all_att_unattached(false);
+    app.invoke_all_att_filter("".into(), false);
+    // Attach it to two transactions from the picker, then take it off one beside the preview.
+    app.set_all_att_tx_picking(true);
+    app.invoke_all_att_tx_filter("".into());
+    let offered = app.get_all_att_tx_rows();
+    ensure!(offered.row_count() >= 2 && offered.row_data(0).is_some_and(|r| !r.on), "the picker offers transactions");
+    let (t1, t2) = (offered.row_data(0).context("row")?.tx_id, offered.row_data(1).context("row")?.tx_id);
+    app.invoke_all_att_tx_toggle(t1.clone());
+    app.invoke_all_att_tx_toggle(t2.clone());
+    let picked = app.get_all_att_tx_rows();
+    ensure!(picked.row_data(0).is_some_and(|r| r.on) && picked.row_data(1).is_some_and(|r| r.on), "the file's transactions are listed first, ticked");
+    ensure!(app.get_all_att_links().row_count() == 2, "two transactions beside the preview");
+    println!("   attach to transactions: render {}", ms(shot("22c-attach-to-transactions.png")?));
+    app.set_all_att_tx_picking(false);
+    let words = app.get_all_att_tx_rows().row_data(0).map(|r| r.amount.replace(['−', '$'], "")).unwrap_or_default();
+    app.invoke_all_att_tx_filter(words.as_str().into());
+    ensure!(app.get_all_att_tx_rows().row_count() >= 1, "searching by amount {words} found nothing");
+    ensure!(!app.get_all_att_rows().row_data(0).is_some_and(|r| r.unattached), "the file is attached now");
+    println!("   on 2 transactions | render {}", ms(shot("22d-attachments-linked.png")?));
+    app.invoke_all_att_unlink(first, t2.clone());
+    ensure!(app.get_all_att_links().row_count() == 1, "unlink beside the preview: {}", app.get_all_att_message());
+    app.invoke_all_att_unlink(first, t1.clone());
+    ensure!(app.get_all_att_rows().row_data(0).is_some_and(|r| r.unattached && r.id == first), "back to unattached: {}", app.get_all_att_message());
+    println!("   {}", app.get_all_att_message());
+    // A file added on the page has no transaction; deleting it takes it off the disk.
+    let trade = inbox.join("Trade confirmation.pdf");
+    std::fs::write(&trade, tiny_pdf("Trade confirmation"))?;
+    app.invoke_all_att_files_picked(slint::ModelRc::new(slint::VecModel::from(vec![slint::SharedString::from(trade.to_string_lossy().as_ref())])));
+    ensure!(app.get_preview().name == "Trade confirmation.pdf" && app.get_all_att_summary().contains("2 unattached"), "added on the page: {}", app.get_all_att_message());
+    println!("   added on the page: {}", app.get_all_att_message());
+    app.invoke_all_att_delete(app.get_preview().id);
+    ensure!(stored() == 2 && app.get_preview().id < 0, "deleting the file: {}", app.get_all_att_message());
+    println!("   {}", app.get_all_att_message());
 
     // A PDF the renderer cannot read (an encrypted bank statement, say) gets the file icon once;
     // it used to be retried on every refresh, each refresh asking again: the page never settled
@@ -937,7 +994,8 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(app.get_preview().id == listed.id, "the refresh dropped the selection");
     println!("   an unreadable PDF is tried once; the selection stays");
 
-    app.invoke_all_att_goto(listed.id);
+    let tx = app.get_all_att_links().row_data(0).context("the statement lists its transaction")?.tx_id;
+    app.invoke_all_att_goto(tx);
     ensure!(app.get_page() == 0 && app.get_selected() >= 0, "go to transaction did not select a register row");
     println!("   go to transaction: register row {} selected", app.get_selected());
     std::fs::remove_dir_all(&inbox)?;

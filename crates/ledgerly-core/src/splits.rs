@@ -29,14 +29,14 @@ fn valid_date(date: &str) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the parts of `tx_id`, if it is split. Refused while a part has attachments.
+/// Deletes the parts of `tx_id`, if it is split. Files attached to a part move to the whole.
 pub(crate) fn drop_parts(conn: &Connection, tx_id: &str) -> Result<usize> {
-    let files: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM attachments WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)",
+    conn.execute(
+        "INSERT OR IGNORE INTO attachments (tx_id, file_id, added)
+           SELECT ?1, file_id, added FROM attachments WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1) ORDER BY id",
         params![tx_id],
-        |r| r.get(0),
     )?;
-    ensure!(files == 0, "a part of this split has {files} attachment(s); remove them first");
+    conn.execute("DELETE FROM attachments WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)", params![tx_id])?;
     conn.execute("DELETE FROM tx_labels WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)", params![tx_id])?;
     Ok(conn.execute("DELETE FROM transactions WHERE split_of = ?1", params![tx_id])?)
 }
@@ -309,6 +309,25 @@ mod tests {
         db.split_transaction("card", &[part("Shopping", -1_026), part("Kids:Activities", -2_100)]).unwrap();
         db.delete_transaction("card").unwrap();
         assert!(get(&db, "split:card:2").is_none(), "deleting the parent deletes the parts");
+    }
+
+    #[test]
+    fn a_parts_files_move_to_the_whole_when_the_split_goes() {
+        let mut db = db();
+        let dir = std::env::temp_dir().join(format!("ledgerly-split-att-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("receipt.txt");
+        std::fs::write(&file, "x").unwrap();
+        db.split_transaction("card", &[part("Shopping", -1_026), part("Kids:Activities", -2_100)]).unwrap();
+        let a = db.add_attachment(&dir.join("store"), "split:card:2", &file).unwrap();
+        let shopping = db.categories().unwrap().into_iter().find(|c| c.name == "Shopping").unwrap().id;
+        db.set_transaction_category("card", shopping).unwrap();
+        assert_eq!(db.attachment(a.id).unwrap().unwrap().tx_ids, ["card"]);
+        db.split_transaction("card", &[part("Shopping", -1_026), part("Kids:Activities", -2_100)]).unwrap();
+        db.link_attachment(a.id, "split:card:1").unwrap();
+        assert_eq!(db.delete_transaction("card").unwrap(), 1, "the whole's own file; the part's joined it");
+        assert!(db.attachment(a.id).unwrap().unwrap().tx_ids.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

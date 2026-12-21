@@ -1,9 +1,9 @@
-import { ListView } from "std-widgets.slint";
+import { CheckBox, ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Card, Divider, HeaderCell, Icon, InputField, PrimaryButton } from "widgets.slint";
+import { Banner, Card, DangerButton, Divider, GhostButton, HeaderCell, Icon, IconButton, InputField, PrimaryButton } from "widgets.slint";
 import { FileTile, Preview, PreviewPane } from "attachments-panel.slint";
 
-// One attachment with the transaction it belongs to.
+// One stored file with the transaction it is on (the latest, when it is on several).
 export struct AllAttRow {
     id: int,
     name: string,
@@ -19,151 +19,436 @@ export struct AllAttRow {
     positive: bool,
     // False when the transaction is gone (e.g. its source was re-imported without it).
     has-tx: bool,
+    // On no transaction at all.
+    unattached: bool,
 }
 
-// Every attachment, newest transaction first by default, with a preview of the one selected.
-export component AttachmentsPage inherits VerticalLayout {
+// A transaction the previewed file is on, or one the picker offers.
+export struct TxLinkRow {
+    tx-id: string,
+    // "12 Dec 2026 · Costco"
+    title: string,
+    // "Visa · Groceries"
+    detail: string,
+    amount: string,
+    positive: bool,
+    // In the picker: the file is on it. Beside the preview: the transaction still exists.
+    on: bool,
+}
+
+// Every stored file, unattached ones first, then by transaction date, with a preview of the one
+// selected and the transactions it is on. Files can be added here without a transaction and
+// attached later, to one transaction or several.
+export component AttachmentsPage inherits Rectangle {
     in property <[AllAttRow]> rows;
     in property <string> summary;
     in property <bool> sort-ascending;
     in property <Preview> preview;
-    callback filter-changed(string);
+    in property <[TxLinkRow]> links;
+    in property <string> message;
+    in-out property <bool> unattached-only;
+    // The transaction picker for the previewed file.
+    in property <[TxLinkRow]> tx-rows;
+    in-out property <bool> tx-picking;
+    callback filter-changed(string, bool);
     callback toggle-sort();
     callback select(int);
     callback open-file(int);
-    callback go-to-transaction(int);
+    callback go-to-transaction(string);
+    callback add-files();
+    callback paste();
+    // File id, transaction id.
+    callback unlink(int, string);
+    callback delete-file(int);
+    callback tx-filter(string);
+    callback tx-toggle(string);
 
-    padding: Theme.page-padding;
-    spacing: 20px;
+    property <bool> confirm-delete;
+    changed preview => { root.confirm-delete = false; }
 
-    VerticalLayout {
-        spacing: 4px;
-        Text { text: "Attachments"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
-        Text { text: root.summary; font-size: Theme.font-md; color: Theme.text-muted; }
-    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "v" || event.text == "V") {
+                root.paste();
+                return accept;
+            }
+            reject
+        }
 
-    HorizontalLayout {
-        vertical-stretch: 1;
-        spacing: 16px;
-        Card {
-            horizontal-stretch: 3;
-            VerticalLayout {
-                HorizontalLayout {
-                    padding: 14px;
-                    InputField {
-                        horizontal-stretch: 1;
-                        icon: Icons.search;
-                        placeholder: "Search file name, payee or account";
-                        edited(text) => { root.filter-changed(text); }
-                    }
+        VerticalLayout {
+            padding: Theme.page-padding;
+            spacing: 20px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text { text: "Attachments"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
+                    Text { text: root.summary; font-size: Theme.font-md; color: Theme.text-muted; }
                 }
-                Divider { }
-                Rectangle {
-                    height: 38px;
-                    background: Theme.surface-alt;
-                    HorizontalLayout {
-                        padding-left: 20px;
-                        padding-right: 20px;
-                        spacing: 16px;
-                        HeaderCell { horizontal-stretch: 1; text: "FILE"; }
-                        HeaderCell {
-                            width: 230px;
-                            text: "TRANSACTION";
-                            column: 0;
-                            sort-column: 0;
-                            sort-ascending: root.sort-ascending;
-                            clicked => { root.toggle-sort(); }
-                        }
-                        HeaderCell { width: 110px; text: "AMOUNT"; align: right; }
-                    }
-                }
-                Divider { }
-                if root.rows.length == 0: VerticalLayout {
-                    vertical-stretch: 1;
+                VerticalLayout {
                     alignment: center;
-                    Text { text: "No attachments match."; color: Theme.text-muted; horizontal-alignment: center; }
+                    PrimaryButton { text: "Add files…"; icon: Icons.plus; clicked => { root.add-files(); } }
                 }
-                if root.rows.length > 0: ListView {
-                    vertical-stretch: 1;
-                    for a in root.rows: Rectangle {
-                        height: 62px;
-                        background: a.id == root.preview.id ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
-                        touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.select(a.id); }
-                            double-clicked => { root.open-file(a.id); }
-                        }
+            }
+
+            if root.message != "": Banner { text: root.message; }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+                // Three fifths and two fifths of the width, whatever the names in them: neither
+                // side asks for room of its own.
+                Card {
+                    horizontal-stretch: 3;
+                    preferred-width: 0px;
+                    min-width: 320px;
+                    VerticalLayout {
                         HorizontalLayout {
-                            padding-left: 20px;
-                            padding-right: 20px;
+                            padding: 14px;
                             spacing: 16px;
-                            HorizontalLayout {
+                            search := InputField {
                                 horizontal-stretch: 1;
-                                spacing: 12px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    FileTile { kind: a.kind; has-thumb: a.has-thumb; thumb: a.thumb; size: 42px; }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    Text { text: a.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
-                                    Text { text: a.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
-                                }
+                                icon: Icons.search;
+                                placeholder: "Search file name, payee or account";
+                                edited(text) => { root.filter-changed(text, root.unattached-only); }
                             }
-                            VerticalLayout {
-                                width: 230px;
-                                alignment: center;
-                                spacing: 3px;
-                                Text { text: a.has-tx ? a.tx-date + " · " + a.tx-payee : "Transaction not found"; font-size: Theme.font-sm; font-weight: 550; color: a.has-tx ? Theme.text : Theme.warning; overflow: elide; }
-                                Text { text: a.tx-detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
-                            }
-                            Text {
-                                width: 110px;
-                                text: a.tx-amount;
-                                font-size: Theme.font-md;
-                                font-weight: 600;
-                                color: a.positive ? Theme.positive : Theme.text;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
+                            CheckBox {
+                                text: "Unattached only";
+                                checked <=> root.unattached-only;
+                                toggled => { root.filter-changed(search.text, self.checked); }
                             }
                         }
+                        Divider { }
                         Rectangle {
-                            y: parent.height - 1px;
-                            height: 1px;
-                            background: Theme.border;
-                            opacity: 0.6;
+                            height: 38px;
+                            background: Theme.surface-alt;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: 16px;
+                                HeaderCell { horizontal-stretch: 1; text: "FILE"; }
+                                HeaderCell {
+                                    width: 230px;
+                                    text: "TRANSACTION";
+                                    column: 0;
+                                    sort-column: 0;
+                                    sort-ascending: root.sort-ascending;
+                                    clicked => { root.toggle-sort(); }
+                                }
+                                HeaderCell { width: 110px; text: "AMOUNT"; align: right; }
+                            }
+                        }
+                        Divider { }
+                        if root.rows.length == 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+                            Text { text: root.unattached-only ? "No unattached files." : "No attachments match."; color: Theme.text-muted; horizontal-alignment: center; }
+                            Text {
+                                text: "Add files, drop them here or press Ctrl+V to keep a receipt before its transaction comes in.";
+                                font-size: Theme.font-sm;
+                                color: Theme.text-faint;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.rows.length > 0: ListView {
+                            vertical-stretch: 1;
+                            for a in root.rows: Rectangle {
+                                height: 62px;
+                                background: a.id == root.preview.id ? Theme.accent-soft : (touch.has-hover ? Theme.hover : transparent);
+                                touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        keys.focus();
+                                        root.select(a.id);
+                                    }
+                                    double-clicked => { root.open-file(a.id); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 20px;
+                                    padding-right: 20px;
+                                    spacing: 16px;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            FileTile { kind: a.kind; has-thumb: a.has-thumb; thumb: a.thumb; size: 42px; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 3px;
+                                            Text { text: a.name; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                                            Text { text: a.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        width: 230px;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        Text {
+                                            text: a.unattached ? "Unattached" : (a.has-tx ? a.tx-date + " · " + a.tx-payee : "Transaction not found");
+                                            font-size: Theme.font-sm;
+                                            font-weight: 550;
+                                            color: a.unattached ? Theme.accent : (a.has-tx ? Theme.text : Theme.warning);
+                                            overflow: elide;
+                                        }
+                                        Text { text: a.tx-detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                    }
+                                    Text {
+                                        width: 110px;
+                                        text: a.tx-amount;
+                                        font-size: Theme.font-md;
+                                        font-weight: 600;
+                                        color: a.positive ? Theme.positive : Theme.text;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.border;
+                                    opacity: 0.6;
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 2;
+                    preferred-width: 0px;
+                    min-width: 300px;
+                    spacing: 12px;
+                    if root.preview.id >= 0: PreviewPane {
+                        vertical-stretch: 1;
+                        preview: root.preview;
+                        open => { root.open-file(root.preview.id); }
+                    }
+                    if root.preview.id >= 0: Card {
+                        VerticalLayout {
+                            padding-top: 10px;
+                            padding-bottom: 6px;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-bottom: 4px;
+                                Text {
+                                    text: root.links.length == 0 ? "NOT ON A TRANSACTION" : (root.links.length == 1 ? "ON 1 TRANSACTION" : "ON " + root.links.length + " TRANSACTIONS");
+                                    font-size: Theme.font-xs;
+                                    font-weight: 700;
+                                    color: root.links.length == 0 ? Theme.accent : Theme.text-muted;
+                                }
+                            }
+                            if root.links.length == 0: HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-bottom: 6px;
+                                Text {
+                                    text: "Attach it to the transaction it belongs to once that is in Ledgerly.";
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            for l in root.links: Rectangle {
+                                height: 46px;
+                                background: link-touch.has-hover ? Theme.hover : transparent;
+                                link-touch := TouchArea {
+                                    enabled: l.on;
+                                    mouse-cursor: l.on ? pointer : default;
+                                    clicked => { root.go-to-transaction(l.tx-id); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 6px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: l.title; font-size: Theme.font-sm; font-weight: 550; color: l.on ? Theme.text : Theme.warning; overflow: elide; }
+                                        Text { text: l.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                    }
+                                    Text { text: l.amount; font-size: Theme.font-sm; font-weight: 600; color: l.positive ? Theme.positive : Theme.text; vertical-alignment: center; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton { icon: Icons.close; danger: true; clicked => { root.unlink(root.preview.id, l.tx-id); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.preview.id >= 0 && !root.confirm-delete: HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            GhostButton { text: "Delete file"; clicked => { root.confirm-delete = true; } }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        PrimaryButton {
+                            text: "Attach to transactions…";
+                            icon: Icons.paperclip;
+                            clicked => {
+                                root.tx-picking = true;
+                                root.tx-filter("");
+                            }
+                        }
+                    }
+                    if root.preview.id >= 0 && root.confirm-delete: HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.links.length == 0 ? "Delete this file from Ledgerly?" : "Delete this file? It comes off its transactions too.";
+                            font-size: Theme.font-sm;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            GhostButton { text: "Cancel"; clicked => { root.confirm-delete = false; } }
+                        }
+                        DangerButton {
+                            text: "Delete";
+                            clicked => {
+                                root.confirm-delete = false;
+                                root.delete-file(root.preview.id);
+                            }
+                        }
+                    }
+                    if root.preview.id < 0: Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Icon { data: Icons.paperclip; width: 28px; height: 28px; color: Theme.text-faint; }
+                            }
+                            Text { text: "Select an attachment to preview it."; color: Theme.text-muted; horizontal-alignment: center; }
                         }
                     }
                 }
             }
         }
-        VerticalLayout {
-            horizontal-stretch: 2;
-            spacing: 12px;
-            if root.preview.id >= 0: PreviewPane {
-                vertical-stretch: 1;
-                preview: root.preview;
-                open => { root.open-file(root.preview.id); }
-            }
-            if root.preview.id >= 0: HorizontalLayout {
-                alignment: end;
-                PrimaryButton {
-                    text: "Go to transaction";
-                    icon: Icons.register;
-                    clicked => { root.go-to-transaction(root.preview.id); }
-                }
-            }
-            if root.preview.id < 0: Card {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        alignment: center;
-                        Icon { data: Icons.paperclip; width: 28px; height: 28px; color: Theme.text-faint; }
+    }
+
+    // Picks the transactions the previewed file is on: a click puts it on or takes it off.
+    if root.tx-picking: Rectangle {
+        background: #00000040;
+        TouchArea { clicked => { root.tx-picking = false; } }
+        Rectangle {
+            width: min(620px, parent.width - 80px);
+            height: min(620px, parent.height - 80px);
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: #00000060;
+            // Keeps clicks inside from closing it.
+            TouchArea { }
+            FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.tx-picking = false;
+                        return accept;
                     }
-                    Text { text: "Select an attachment to preview it."; color: Theme.text-muted; horizontal-alignment: center; }
+                    reject
+                }
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding: 20px;
+                        padding-bottom: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Attach to transactions"; font-size: Theme.font-lg; font-weight: 700; color: Theme.text; }
+                            Text { text: root.preview.name; font-size: Theme.font-sm; color: Theme.text-muted; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            IconButton { icon: Icons.close; clicked => { root.tx-picking = false; } }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-bottom: 12px;
+                        InputField {
+                            horizontal-stretch: 1;
+                            icon: Icons.search;
+                            placeholder: "Search payee, account, amount or date (2026-12)";
+                            init => { self.focus-input(); }
+                            edited(text) => { root.tx-filter(text); }
+                        }
+                    }
+                    Divider { }
+                    if root.tx-rows.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        Text { text: "No transactions match."; color: Theme.text-muted; horizontal-alignment: center; }
+                    }
+                    if root.tx-rows.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for t in root.tx-rows: Rectangle {
+                            height: 50px;
+                            background: t.on ? Theme.accent-soft : (pick-touch.has-hover ? Theme.hover : transparent);
+                            pick-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.tx-toggle(t.tx-id); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 4px;
+                                        border-width: 1.5px;
+                                        border-color: t.on ? Theme.accent : Theme.border;
+                                        background: t.on ? Theme.accent : transparent;
+                                        if t.on: Icon { data: Icons.check; width: 12px; height: 12px; color: Theme.on-accent; x: 3px; y: 3px; }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: t.title; font-size: Theme.font-md; font-weight: 550; color: Theme.text; overflow: elide; }
+                                    Text { text: t.detail; font-size: Theme.font-xs; color: Theme.text-faint; overflow: elide; }
+                                }
+                                Text { text: t.amount; font-size: Theme.font-md; font-weight: 600; color: t.positive ? Theme.positive : Theme.text; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.border;
+                                opacity: 0.6;
+                            }
+                        }
+                    }
+                    Divider { }
+                    HorizontalLayout {
+                        padding: 14px;
+                        padding-left: 20px;
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Click a transaction to put the file on it or take it off. The newest 200 matches are listed.";
+                            font-size: Theme.font-xs;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        PrimaryButton { text: "Done"; clicked => { root.tx-picking = false; } }
+                    }
                 }
             }
         }

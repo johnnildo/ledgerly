@@ -1,5 +1,6 @@
 //! Files dropped on the window: bank files and Splitwise exports are imported; with the
-//! attachments panel open, anything dropped is attached to its transaction.
+//! attachments panel open, anything dropped is attached to its transaction, and on the
+//! Attachments page it is added there, unattached.
 //!
 //! winit reports dropped files on X11, Windows and macOS (`main.rs` passes them on). It does not
 //! on Wayland, so there Ledgerly listens on the seat's data device itself (`wayland`).
@@ -22,6 +23,11 @@ pub fn route(app: &AppWindow, paths: Vec<PathBuf>) {
         app.invoke_att_files_picked(list(&paths));
         return;
     }
+    // On the Attachments page anything dropped is kept, for a transaction to come.
+    if app.get_page() == 3 {
+        app.invoke_all_att_files_picked(list(&paths));
+        return;
+    }
     let (import, other): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| IMPORTABLE.iter().any(|x| e.eq_ignore_ascii_case(x))));
     if !import.is_empty() {
@@ -30,7 +36,7 @@ pub fn route(app: &AppWindow, paths: Vec<PathBuf>) {
     if !other.is_empty() {
         crate::notice::show(app, 
             format!(
-                "{} not imported: drop bank files (OFX, QFX) or Splitwise exports (CSV) here, or open a transaction's attachments to attach files.",
+                "{} not imported: drop bank files (OFX, QFX) or Splitwise exports (CSV) here, or open a transaction's attachments (or the Attachments page) to add files.",
                 if other.len() == 1 { "1 file was".to_string() } else { format!("{} files were", other.len()) }
             )
             .into(),
