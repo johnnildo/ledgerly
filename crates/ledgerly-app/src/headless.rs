@@ -1569,11 +1569,12 @@ pub fn run(dir: &Path) -> Result<()> {
     let settle = cf.get_rows().iter().find(|r| r.estimated && settle_ids.contains(&r.bill_id)).context("no estimated settle-up")?;
     let stats: Vec<String> = cf.get_stats().iter().map(|s| format!("{} {} ({})", s.label, s.value, s.note)).collect();
     println!("33 cashflow {}: {stats:?}", cf.get_subtitle());
-    // Each month's lowest: one per month, the LOWEST tile's among them.
-    let lows: Vec<_> = cf.get_lows().iter().collect();
+    // Each month's heading carries its lowest balance, the LOWEST tile's among them.
+    let headings = |cf: &CashflowUi| cf.get_rows().iter().filter(|r| r.kind == 1).collect::<Vec<_>>();
+    let lows = headings(&cf);
     let lowest = cf.get_stats().iter().nth(1).map(|s| s.value).unwrap_or_default();
-    ensure!(lows.len() >= 3 && lows.iter().any(|l| l.value == lowest), "lowest each month: {lows:?}, overall {lowest}");
-    println!("   lowest each month: {}", lows.iter().map(|l| format!("{} {} on {}", l.month, l.value, l.day)).collect::<Vec<_>>().join(" | "));
+    ensure!(lows.len() >= 3 && lows.iter().any(|l| l.balance == lowest), "lowest each month, overall {lowest}: {lows:?}");
+    println!("   lowest each month: {}", lows.iter().map(|l| format!("{} {} ({})", l.name, l.balance, l.detail)).collect::<Vec<_>>().join(" | "));
     println!("   settle-up {} {} | {}", settle.date, settle.amount, settle.detail);
     for l in lines.iter().take(12) {
         println!("   {l}");
@@ -1585,8 +1586,13 @@ pub fn run(dir: &Path) -> Result<()> {
     println!("   minimum 500: {} below | render {}", cf.get_rows().iter().filter(|r| r.below).count(), ms(shot("33b-cashflow-min.png")?));
     cf.set_horizon(2);
     cf.invoke_horizon_changed(2);
-    ensure!(cf.get_lows().row_count() >= 6, "six months of lows");
-    shot("33d-cashflow-six-months.png")?;
+    ensure!(headings(&cf).len() >= 6 && headings(&cf).iter().all(|r| !r.balance.is_empty()), "every month heading has its lowest");
+    // A minimum above some months' lowest: those headings turn red.
+    app.set_notice("".into());
+    cf.invoke_min_balance_edited("37000".into());
+    ensure!(headings(&cf).iter().any(|r| r.below) && headings(&cf).iter().any(|r| !r.below), "some months below the minimum, some not");
+    shot("33d-cashflow-month-lows.png")?;
+    cf.invoke_min_balance_edited("500".into());
     cf.set_horizon(1);
     cf.invoke_horizon_changed(1);
     // A bill's amount for one date, set by hand: nothing to pay this time, then a lower e-bill,

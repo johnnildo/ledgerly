@@ -2,9 +2,10 @@
 
 use crate::accounts::balance;
 use crate::register::money;
-use crate::{FlowRow, MonthLow, Stat};
+use crate::{FlowRow, Stat};
 use chrono::NaiveDate;
 use ledgerly_core::Bill;
+use ledgerly_core::budget::Month;
 use ledgerly_core::cashflow::{Flow, SettleEstimate, StatementEstimate, month_lows};
 
 /// The choices of the page's period switch: label and months ahead.
@@ -69,12 +70,20 @@ pub fn rows(start: i64, flows: &[Flow], bills: &[Bill], min: Option<i64>, today:
         below: below(start),
         ..Default::default()
     }];
+    let lows = month_lows(start, flows, today);
     let mut month = None;
     for f in flows {
-        let m = (f.date.format("%Y-%m").to_string(), f.date.format("%B %Y").to_string());
-        if month.as_ref() != Some(&m.0) {
-            out.push(FlowRow { kind: 1, bill_id: -1, name: m.1.as_str().into(), ..Default::default() });
-            month = Some(m.0);
+        let m = Month::of(f.date);
+        if month != Some(m) {
+            // The heading carries the lowest balance of its month.
+            let mut head = FlowRow { kind: 1, bill_id: -1, name: m.label().into(), ..Default::default() };
+            if let Some(&(_, low, d)) = lows.iter().find(|l| l.0 == m) {
+                head.detail = format!("Lowest on {}", d.format("%-d %b")).into();
+                head.balance = balance(low).into();
+                head.below = below(low);
+            }
+            out.push(head);
+            month = Some(m);
         }
         let b = &bills[f.bill];
         let usual = if b.is_settle_up() || b.is_card() { "the estimate".to_string() } else { money(b.amount_cents) };
@@ -111,19 +120,6 @@ pub fn rows(start: i64, flows: &[Flow], bills: &[Bill], min: Option<i64>, today:
         });
     }
     out
-}
-
-/// The lowest balance of each month, for the line above the list.
-pub fn lows(start: i64, flows: &[Flow], min: Option<i64>, today: NaiveDate) -> Vec<MonthLow> {
-    month_lows(start, flows, today)
-        .into_iter()
-        .map(|(m, low, d)| MonthLow {
-            month: m.short().into(),
-            value: balance(low).into(),
-            day: d.format("%-d %b").to_string().into(),
-            below: low < 0 || min.is_some_and(|m| low < m),
-        })
-        .collect()
 }
 
 pub fn stats(start: i64, flows: &[Flow], min: Option<i64>, today: NaiveDate, until: NaiveDate) -> Vec<Stat> {

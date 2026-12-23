@@ -5,7 +5,8 @@ import { AmountMenu } from "amount-menu.slint";
 import { Stat, StatTile, Segment } from "budget-page.slint";
 import { BillsUi } from "bills-page.slint";
 
-// kind: 0 an expected movement, 1 a month heading, 2 the balance today.
+// kind: 0 an expected movement, 1 a month heading (`balance` is the month's lowest, `detail` the
+// day it is reached), 2 the balance today.
 export struct FlowRow {
     kind: int,
     bill-id: int,
@@ -34,15 +35,6 @@ export struct FlowRow {
     typed: string,
 }
 
-// The lowest balance a month reaches, and on which day.
-export struct MonthLow {
-    month: string,
-    value: string,
-    day: string,
-    // Below zero or below the minimum.
-    below: bool,
-}
-
 export global CashflowUi {
     in property <[string]> accounts;
     in-out property <int> account-index;
@@ -51,7 +43,6 @@ export global CashflowUi {
     in-out property <string> min-balance;
     in property <string> subtitle;
     in property <[Stat]> stats;
-    in property <[MonthLow]> lows;
     in property <[FlowRow]> rows;
     in property <string> message;
     callback account-changed(int);
@@ -118,30 +109,6 @@ export component CashflowPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 14px;
         for s in CashflowUi.stats: StatTile { stat: s; }
-    }
-
-    Card {
-        HorizontalLayout {
-            padding: 12px;
-            padding-left: 20px;
-            padding-right: 20px;
-            spacing: 12px;
-            Text {
-                text: "LOWEST EACH MONTH";
-                font-size: Theme.font-xs;
-                font-weight: 600;
-                letter-spacing: 0.6px;
-                color: Theme.text-muted;
-                vertical-alignment: center;
-            }
-            for m in CashflowUi.lows: VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 2px;
-                Text { text: m.month; font-size: Theme.font-xs; font-weight: 600; color: Theme.text-muted; }
-                Text { text: m.value; font-size: Theme.font-md; font-weight: 700; color: m.below ? Theme.negative : Theme.text; }
-                Text { text: "on " + m.day; font-size: Theme.font-xs; color: Theme.text-faint; }
-            }
-        }
     }
 
     if CashflowUi.message != "": Banner { text: CashflowUi.message; warning: true; }
@@ -227,7 +194,12 @@ export component CashflowPage inherits VerticalLayout {
                     }
                     if r.kind == 1: HorizontalLayout {
                         padding-left: 20px;
-                        Text { text: r.name; font-size: Theme.font-md; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                        padding-right: 20px;
+                        spacing: 16px;
+                        Text { horizontal-stretch: 1; text: r.name; font-size: Theme.font-md; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                        Text { text: r.detail; font-size: Theme.font-xs; color: Theme.text-muted; vertical-alignment: center; }
+                        // In line with the balances below it.
+                        Text { width: 140px; text: r.balance; font-size: Theme.font-md; font-weight: 700; color: r.below ? Theme.negative : Theme.text; horizontal-alignment: right; vertical-alignment: center; }
                     }
                     if r.kind != 1: HorizontalLayout {
                         padding-left: 20px;
