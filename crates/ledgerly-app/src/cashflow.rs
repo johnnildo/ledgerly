@@ -2,10 +2,10 @@
 
 use crate::accounts::balance;
 use crate::register::money;
-use crate::{FlowRow, Stat};
+use crate::{FlowRow, MonthLow, Stat};
 use chrono::NaiveDate;
 use ledgerly_core::Bill;
-use ledgerly_core::cashflow::{Flow, SettleEstimate, StatementEstimate};
+use ledgerly_core::cashflow::{Flow, SettleEstimate, StatementEstimate, month_lows};
 
 /// The choices of the page's period switch: label and months ahead.
 pub const HORIZONS: [(&str, u32); 3] = [("1 month", 1), ("3 months", 3), ("6 months", 6)];
@@ -111,6 +111,19 @@ pub fn rows(start: i64, flows: &[Flow], bills: &[Bill], min: Option<i64>, today:
         });
     }
     out
+}
+
+/// The lowest balance of each month, for the line above the list.
+pub fn lows(start: i64, flows: &[Flow], min: Option<i64>, today: NaiveDate) -> Vec<MonthLow> {
+    month_lows(start, flows, today)
+        .into_iter()
+        .map(|(m, low, d)| MonthLow {
+            month: m.short().into(),
+            value: balance(low).into(),
+            day: d.format("%-d %b").to_string().into(),
+            below: low < 0 || min.is_some_and(|m| low < m),
+        })
+        .collect()
 }
 
 pub fn stats(start: i64, flows: &[Flow], min: Option<i64>, today: NaiveDate, until: NaiveDate) -> Vec<Stat> {

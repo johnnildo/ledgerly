@@ -1569,6 +1569,11 @@ pub fn run(dir: &Path) -> Result<()> {
     let settle = cf.get_rows().iter().find(|r| r.estimated && settle_ids.contains(&r.bill_id)).context("no estimated settle-up")?;
     let stats: Vec<String> = cf.get_stats().iter().map(|s| format!("{} {} ({})", s.label, s.value, s.note)).collect();
     println!("33 cashflow {}: {stats:?}", cf.get_subtitle());
+    // Each month's lowest: one per month, the LOWEST tile's among them.
+    let lows: Vec<_> = cf.get_lows().iter().collect();
+    let lowest = cf.get_stats().iter().nth(1).map(|s| s.value).unwrap_or_default();
+    ensure!(lows.len() >= 3 && lows.iter().any(|l| l.value == lowest), "lowest each month: {lows:?}, overall {lowest}");
+    println!("   lowest each month: {}", lows.iter().map(|l| format!("{} {} on {}", l.month, l.value, l.day)).collect::<Vec<_>>().join(" | "));
     println!("   settle-up {} {} | {}", settle.date, settle.amount, settle.detail);
     for l in lines.iter().take(12) {
         println!("   {l}");
@@ -1578,6 +1583,12 @@ pub fn run(dir: &Path) -> Result<()> {
     cf.invoke_min_balance_edited("500".into());
     ensure!(state.borrow().db.min_balance(&state.borrow().cashflow_account)? == Some(50_000), "minimum not stored");
     println!("   minimum 500: {} below | render {}", cf.get_rows().iter().filter(|r| r.below).count(), ms(shot("33b-cashflow-min.png")?));
+    cf.set_horizon(2);
+    cf.invoke_horizon_changed(2);
+    ensure!(cf.get_lows().row_count() >= 6, "six months of lows");
+    shot("33d-cashflow-six-months.png")?;
+    cf.set_horizon(1);
+    cf.invoke_horizon_changed(1);
     // A bill's amount for one date, set by hand: nothing to pay this time, then a lower e-bill,
     // then back to the usual amount.
     let flows = |cf: &CashflowUi| cf.get_rows().iter().collect::<Vec<_>>();

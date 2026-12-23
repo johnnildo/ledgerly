@@ -2245,6 +2245,7 @@ fn push_cashflow(app: &AppWindow, st: &mut AppState) {
     let (start, flows) = ledgerly_core::cashflow::cashflow(&account, &bills, &txs, &shared, today, until);
     let min = st.db.min_balance(&account).ok().flatten();
     ui.set_rows(ModelRc::new(VecModel::from(crate::cashflow::rows(start, &flows, &bills, min, today))));
+    ui.set_lows(ModelRc::new(VecModel::from(crate::cashflow::lows(start, &flows, min, today))));
     ui.set_stats(ModelRc::new(VecModel::from(crate::cashflow::stats(start, &flows, min, today, until))));
     ui.set_subtitle(format!("{account}: today's balance through its unpaid bills, the next {label}").into());
     ui.set_min_balance(min.map(ledgerly_core::money::format_cents).unwrap_or_default().into());

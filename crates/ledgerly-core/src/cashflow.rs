@@ -6,7 +6,7 @@
 //! Shared-account amounts are signed like its entries: positive means the other person owes
 //! you, so a positive estimate is money coming in.
 
-use crate::budget::{Bill, Status, clamp_day, match_bills};
+use crate::budget::{Bill, Month, Status, clamp_day, match_bills};
 use crate::db::{Db, Tx};
 use anyhow::Result;
 use chrono::{Datelike, Days, Months, NaiveDate};
@@ -311,6 +311,35 @@ pub fn cashflow(
     (start, flows)
 }
 
+/// The lowest balance of each month the flows reach, and the first day it is that low. A month
+/// opens with the balance the one before ended on, unless something moves on its first day;
+/// today's month opens with today's balance.
+pub fn month_lows(start: i64, flows: &[Flow], today: NaiveDate) -> Vec<(Month, i64, NaiveDate)> {
+    let last = flows.last().map_or(today, |f| f.date);
+    let mut out = Vec::new();
+    let (mut m, mut opening) = (Month::of(today), start);
+    while m.first_day() <= last {
+        let from = m.first_day().max(today);
+        let mut low: Option<(i64, NaiveDate)> = None;
+        let mut balance = opening;
+        if from == today || !flows.iter().any(|f| f.date == from) {
+            low = Some((opening, from));
+        }
+        for f in flows.iter().filter(|f| Month::of(f.date) == m) {
+            balance = f.balance;
+            if low.is_none_or(|(b, _)| f.balance < b) {
+                low = Some((f.balance, f.date));
+            }
+        }
+        if let Some((b, d)) = low {
+            out.push((m, b, d));
+        }
+        opening = balance;
+        m = m.add(1);
+    }
+    out
+}
+
 /// Categories that could be shared through `account`: those with entries there in the last six
 /// months, apart from transfers and what fixed bills account for, with their usual amount per
 /// month, biggest first.
@@ -499,6 +528,35 @@ mod tests {
         assert_eq!(flows[0].amount, 65_000 + 20_000 + 14_783);
         assert!(flows[0].settle.is_some() && flows[1].settle.is_none());
         assert_eq!(flows[1].balance, start + flows[0].amount - 185_000);
+    }
+
+    #[test]
+    fn each_month_has_its_lowest_balance() {
+        let today = d("2026-11-20");
+        let flow = |date: &str, amount: i64, balance: i64| Flow {
+            date: d(date), due: d(date), bill: 0, amount, late: false, balance, settle: None, statement: None, custom: false,
+        };
+        let m = |s: &str| Month::parse(s).unwrap();
+        // Nothing left to pay: today's balance is the month's lowest.
+        assert_eq!(month_lows(50_000, &[], today), vec![(m("2026-11"), 50_000, today)]);
+        let flows = [
+            flow("2026-11-30", 100_000, 150_000),
+            // On the 1st money moves at once: what November ended on is not December's.
+            flow("2026-12-01", 20_000, 170_000),
+            flow("2026-12-05", -130_000, 40_000),
+            flow("2026-12-15", 100_000, 140_000),
+            // January has nothing; February is lowest before its first movement.
+            flow("2027-02-10", 5_000, 145_000),
+        ];
+        assert_eq!(
+            month_lows(50_000, &flows, today),
+            vec![
+                (m("2026-11"), 50_000, today),
+                (m("2026-12"), 40_000, d("2026-12-05")),
+                (m("2027-01"), 140_000, d("2027-01-01")),
+                (m("2027-02"), 140_000, d("2027-02-01")),
+            ]
+        );
     }
 
     #[test]
