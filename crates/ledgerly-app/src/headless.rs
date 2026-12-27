@@ -1587,9 +1587,12 @@ pub fn run(dir: &Path) -> Result<()> {
     cf.set_horizon(2);
     cf.invoke_horizon_changed(2);
     ensure!(headings(&cf).len() >= 6 && headings(&cf).iter().all(|r| !r.balance.is_empty()), "every month heading has its lowest");
-    // A minimum above some months' lowest: those headings turn red.
+    // The best month's lowest as the minimum: the other headings turn red. It is read off the page,
+    // as the demo's balances move with today's date.
     app.set_notice("".into());
-    cf.invoke_min_balance_edited("37000".into());
+    let cents = |r: &crate::FlowRow| ledgerly_core::money::parse_cents(&r.balance).unwrap_or(i64::MIN);
+    let best = headings(&cf).iter().map(cents).max().filter(|b| *b > 0).context("no month stays above zero")?;
+    cf.invoke_min_balance_edited(format!("{}.{:02}", best / 100, best % 100).into());
     ensure!(headings(&cf).iter().any(|r| r.below) && headings(&cf).iter().any(|r| !r.below), "some months below the minimum, some not");
     shot("33d-cashflow-month-lows.png")?;
     cf.invoke_min_balance_edited("500".into());
