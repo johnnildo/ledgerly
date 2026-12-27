@@ -116,7 +116,6 @@ jobs:
           name: screenshots-macOS
           path: shots
           if-no-files-found: ignore
-      - run: brew install librsvg
       - run: sh packaging/macos/build-app.sh
       - uses: actions/upload-artifact@v7
         with:

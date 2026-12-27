@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds Ledgerly.app and a disk image holding it (packaging/macos/Ledgerly-<version>.dmg), on a
 # Mac. The app is universal: it runs on Apple Silicon and on Intel Macs. Needs both Rust targets
-# (rustup target add aarch64-apple-darwin x86_64-apple-darwin) and rsvg-convert (brew install
-# librsvg) for the icon. The version is the first argument, else the one in Cargo.toml.
+# (rustup target add aarch64-apple-darwin x86_64-apple-darwin). The version is the first argument,
+# else the one in Cargo.toml.
 #
 # Not signed with a Developer ID: macOS blocks the first launch of each download until "Open
 # Anyway" is clicked in System Settings > Privacy & Security.
@@ -23,13 +23,9 @@ done
 lipo -info "$app/Contents/MacOS/ledgerly-app"
 cp LICENSE THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
 
-iconset="$out/ledgerly.iconset"
-mkdir -p "$iconset"
-for s in 16 32 128 256 512; do
-    rsvg-convert -w "$s" -h "$s" crates/ledgerly-app/assets/ledgerly.svg -o "$iconset/icon_${s}x${s}.png"
-    rsvg-convert -w "$((s * 2))" -h "$((s * 2))" crates/ledgerly-app/assets/ledgerly.svg -o "$iconset/icon_${s}x${s}@2x.png"
-done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/ledgerly.icns"
+# The icon's sizes are kept as images, so a build needs no SVG tool. After changing ledgerly.svg,
+# make them again with packaging/macos/make-iconset.sh.
+iconutil -c icns packaging/macos/ledgerly.iconset -o "$app/Contents/Resources/ledgerly.icns"
 
 # Info.plist. The document types make the Finder offer Ledgerly for bank files (.ofx, .qfx, .qbo)
 # and open them in it on a double-click, as on Linux and Windows; the files then arrive as an
