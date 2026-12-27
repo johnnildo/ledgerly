@@ -1,10 +1,11 @@
 name: Build
 
-# Every push and pull request: tests and the headless check on Linux, Windows and macOS, with the
-# check's screenshots kept as an artifact. Pushes to main and tags also build the downloads (Linux
-# archive, Windows installer, macOS disk image), kept as the run's artifacts to try out. A tag such
-# as v0.3.0 then publishes them as a GitHub Release, with a build-provenance attestation. Nothing
-# is code-signed yet; the README says how to open them.
+# Every push and pull request: tests and the headless check on Linux and Windows, with the check's
+# screenshots kept as an artifact. Pushes to main and tags also build the Linux archive and the
+# Windows installer, kept as the run's artifacts to try out. Mac runners are scarce, so one job
+# tests and builds the macOS disk image, for tags, pull requests and runs started by hand, not for
+# pushes to main. A tag such as v0.3.0 then publishes the three downloads as a GitHub Release, with
+# a build-provenance attestation. Nothing is code-signed yet; the README says how to open them.
 
 on:
   push:
@@ -25,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -94,10 +95,11 @@ jobs:
           name: dist-windows
           path: packaging/windows/ledgerly-*.msi
 
+  # Does not wait for the other tests: it may queue for a while. An Intel Mac, as the Apple Silicon
+  # ones are the most in demand; the app it builds runs on both.
   macos:
-    if: github.event_name != 'pull_request'
-    needs: check
-    runs-on: macos-latest
+    if: github.event_name != 'push' || github.ref_type == 'tag'
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -105,6 +107,15 @@ jobs:
           # A universal app: Apple Silicon and Intel Macs.
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Headless check
+        run: cargo run -p ledgerly-app -- --screenshots shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-macOS
+          path: shots
+          if-no-files-found: ignore
       - run: brew install librsvg
       - run: sh packaging/macos/build-app.sh
       - uses: actions/upload-artifact@v7
