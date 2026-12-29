@@ -1,15 +1,14 @@
 name: Build
 
-# Every push and pull request: tests and the headless check on Linux and Windows, with the check's
-# screenshots kept as an artifact. Pushes to main and tags also build the Linux archive and the
-# Windows installer, kept as the run's artifacts to try out. Mac runners are scarce, so one job
-# tests and builds the macOS disk image, for tags, pull requests and runs started by hand, not for
-# pushes to main. A tag such as v0.3.0 then publishes the three downloads as a GitHub Release, with
-# a build-provenance attestation. Nothing is code-signed yet; the README says how to open them.
+# Runs for version tags, for pull requests and when started by hand (Actions > Build > Run
+# workflow), not for pushes to main. Tests and the headless check on Linux, Windows and macOS, with
+# the check's screenshots kept as an artifact; then the Linux archive and the Windows installer (not
+# for pull requests) and the macOS disk image, whose job also runs the Mac's tests, as Mac runners
+# are scarce. A tag such as v0.3.0 then publishes the three downloads as a GitHub Release, with a
+# build-provenance attestation. Nothing is code-signed yet; the README says how to open them.
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -98,7 +97,6 @@ jobs:
   # Does not wait for the other tests: it may queue for a while. An Intel Mac, as the Apple Silicon
   # ones are the most in demand; the app it builds runs on both.
   macos:
-    if: github.event_name != 'push' || github.ref_type == 'tag'
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
