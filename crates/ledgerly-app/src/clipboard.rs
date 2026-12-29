@@ -1,9 +1,25 @@
 //! Ctrl+V on a transaction: files copied in a file manager, or a screenshot. Slint 1.19 does not
 //! hand drops or file clipboards from other apps to the app, so this reads the system clipboard
-//! itself (arboard: Wayland or X11 on Linux, the Windows clipboard on Windows).
+//! itself (arboard: Wayland or X11 on Linux, the system clipboard on Windows and macOS).
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    // On Linux the text is there to paste only while the clipboard it was put through exists.
+    static COPIED: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts text on the clipboard.
+pub fn copy(text: String) -> Result<()> {
+    COPIED.with_borrow_mut(|kept| {
+        let clipboard = match kept {
+            Some(c) => c,
+            None => kept.insert(arboard::Clipboard::new().context("cannot reach the clipboard")?),
+        };
+        clipboard.set_text(text).context("cannot copy to the clipboard")
+    })
+}
 
 /// What the clipboard holds that can be attached: existing files, or one image written to
 /// `scratch` as PNG (the caller copies it into the store and may delete it).

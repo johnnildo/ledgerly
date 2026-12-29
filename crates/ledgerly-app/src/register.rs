@@ -406,6 +406,22 @@ impl Register {
         self.entries.iter().filter(|e| e.tx.category_id.is_none() && e.tx.amount_cents != 0).count()
     }
 
+    /// The visible rows for a spreadsheet, in the order the list shows them, and how many there are.
+    pub fn export(&self, format: ledgerly_core::export::Format) -> anyhow::Result<(String, usize)> {
+        ledgerly_core::export::table(format, self.visible.iter().map(|&i| {
+            let e = &self.entries[i];
+            (&e.tx, e.row.labels.iter().map(String::from).collect::<Vec<_>>().join("; "))
+        }))
+    }
+
+    /// What to call the file: "Ledgerly Chequing 2026-11-28.csv", with the account when only one
+    /// is picked.
+    pub fn csv_name(&self, today: NaiveDate) -> String {
+        let account = self.accounts.as_ref().filter(|a| a.len() == 1).and_then(|a| a.iter().next());
+        let what: String = account.map_or("Register", String::as_str).chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+        format!("Ledgerly {what} {today}.csv")
+    }
+
     pub fn model_len(&self) -> usize {
         self.visible.len()
     }

@@ -40,6 +40,8 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
 - **Imports**: OFX/QFX bank files (double-click one to import it; rows you typed by hand are
   matched instead of duplicated), Splitwise groups as accounts (split a transaction with a
   group from a right-click), YNAB 4 budgets and spreadsheet CSV exports.
+- **Export**: the transactions the Register shows (one account, a search), copied for pasting into
+  a spreadsheet or saved as a CSV file.
 
 ## Build and run
 

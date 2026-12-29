@@ -132,6 +132,17 @@ pub fn run(dir: &Path) -> Result<()> {
     app.set_import_open(true);
     println!("03b import menu: render {}", ms(shot("03b-import-menu.png")?));
     app.set_import_open(false);
+    // The rows shown as a CSV file. Copying is not tried here: it would replace your clipboard.
+    app.set_export_open(true);
+    println!("03e export menu: render {}", ms(shot("03e-export-menu.png")?));
+    app.set_export_open(false);
+    let file = work.join(state.borrow().register.csv_name(chrono::Local::now().date_naive()));
+    app.invoke_export_picked(file.to_string_lossy().as_ref().into());
+    let written = std::fs::read_to_string(&file).context("no file was exported")?;
+    let shown: Vec<Tx> = (0..state.borrow().register.model_len()).filter_map(|i| state.borrow().register.tx_at(i).cloned()).collect();
+    let net: i64 = written.lines().skip(1).map(|l| ledgerly_core::money::parse_cents(l.rsplit(',').next().unwrap_or("")).unwrap_or(i64::MIN / 1_000_000)).sum();
+    ensure!(!shown.is_empty() && written.lines().count() == shown.len() + 1 && net == shown.iter().map(|t| t.amount_cents).sum::<i64>(), "the file is not the rows shown: {}", app.get_notice());
+    println!("   {}", app.get_notice());
     crate::notice::show(&app, "Added to Splitwise (Home): Casey owes $12.50.".into());
     println!("03c toast: render {}", ms(shot("03c-toast.png")?));
     crate::notice::show(&app, "1 file was not imported: drop bank files (OFX, QFX) or Splitwise exports (CSV) here, or open a transaction's attachments to attach files. This line is long on purpose to check that the toast wraps instead of running off the window.".into());

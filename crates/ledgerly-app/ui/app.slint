@@ -160,6 +160,13 @@ export component AppWindow inherits Window {
     in-out property <bool> reg-uncategorised-only;
     callback reg-uncategorised-toggled();
 
+    in-out property <bool> export-open;
+    // The rows shown, for a spreadsheet: on the clipboard, or as a CSV file (asks where, then
+    // `export-picked` writes it).
+    callback export-copy();
+    callback export-file();
+    callback export-picked(string);
+
     // Splitwise is set up: the Register shows its import button and the right-click split.
     in property <bool> splitwise-ready;
     callback splitwise-import();
@@ -704,6 +711,15 @@ export component AppWindow inherits Window {
                             spacing: 4px;
                             Text { text: "Register"; font-size: Theme.font-xl; font-weight: 700; color: Theme.text; }
                             Text { text: root.subtitle; font-size: Theme.font-md; color: Theme.text-muted; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            export-button := MenuButton {
+                                text: "Export";
+                                icon: Icons.export;
+                                open: root.export-open;
+                                clicked => { root.export-open = !root.export-open; }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -1948,6 +1964,55 @@ export component AppWindow inherits Window {
         delete => { BillsUi.delete(); }
         BillFields {
             init => { self.focus-panel(); }
+        }
+    }
+
+    if root.export-open: Rectangle {
+        TouchArea { clicked => { root.export-open = false; } }
+        Rectangle {
+            x: max(8px, export-button.absolute-position.x + export-button.width - self.width);
+            y: export-button.absolute-position.y + export-button.height + 6px;
+            width: 290px;
+            height: export-menu.preferred-height;
+            background: Theme.surface;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000040;
+            export-menu := VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                MenuItem {
+                    icon: Icons.copy;
+                    text: "Copy to clipboard";
+                    note: "To paste into a spreadsheet";
+                    clicked => {
+                        root.export-open = false;
+                        root.export-copy();
+                    }
+                }
+                MenuItem {
+                    icon: Icons.file;
+                    text: "Save as CSV…";
+                    note: "A file for Excel, Numbers or Sheets";
+                    clicked => {
+                        root.export-open = false;
+                        root.export-file();
+                    }
+                }
+                Divider { }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    height: 28px;
+                    Text {
+                        text: "Only the transactions shown: " + root.stat-count + ".";
+                        font-size: Theme.font-xs;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 

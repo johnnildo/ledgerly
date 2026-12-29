@@ -306,6 +306,7 @@ pub fn open_new_category(app: &AppWindow, st: &mut AppState, group: &str) {
 }
 
 fn wire_register(app: &AppWindow, state: &Shared) {
+    use ledgerly_core::export::Format;
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_filter_changed(move |text| {
         let Some(app) = weak.upgrade() else { return };
@@ -314,6 +315,42 @@ fn wire_register(app: &AppWindow, state: &Shared) {
         app.set_selected(-1);
         app.set_list_viewport_y(0.0);
         push_register(&app, &st, took);
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_export_copy(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let done = s.borrow().register.export(Format::Tabs).and_then(|(text, n)| crate::clipboard::copy(text).map(|()| n));
+        crate::notice::show(&app, match done {
+            Ok(n) => format!("Copied {}. Paste into a spreadsheet.", transactions(n as i64)).into(),
+            Err(e) => logged(format!("Not copied: {e:#}")).into(),
+        });
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_export_file(move || {
+        let name = s.borrow().register.csv_name(chrono::Local::now().date_naive());
+        let weak = weak.clone();
+        // The file chooser blocks, so it runs on its own thread (as for attachments).
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new().set_title("Export the transactions shown").set_file_name(name).add_filter("CSV", &["csv"]).save_file() else { return };
+            let _ = weak.upgrade_in_event_loop(move |app| app.invoke_export_picked(path.to_string_lossy().as_ref().into()));
+        });
+    });
+
+    let (weak, s) = (app.as_weak(), state.clone());
+    app.on_export_picked(move |path| {
+        let Some(app) = weak.upgrade() else { return };
+        let path = PathBuf::from(path.as_str());
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let done = s.borrow().register.export(Format::Csv).and_then(|(text, n)| {
+            ledgerly_core::export::save(&path, &text)?;
+            Ok(n)
+        });
+        crate::notice::show(&app, match done {
+            Ok(n) => format!("Exported {} to {name}.", transactions(n as i64)).into(),
+            Err(e) => logged(format!("{name} was not exported: {e:#}")).into(),
+        });
     });
 
     let (weak, s) = (app.as_weak(), state.clone());
