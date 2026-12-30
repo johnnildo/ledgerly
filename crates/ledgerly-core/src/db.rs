@@ -243,6 +243,15 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE attachments_v2 RENAME TO attachments;
      CREATE INDEX attachments_tx ON attachments(tx_id);
      CREATE INDEX attachments_file ON attachments(file_id);",
+    // 22: links between transactions, put on by hand (see links.rs). One row per pair, the lower
+    // id first; by transaction id without a foreign key, like labels.
+    "CREATE TABLE tx_links (
+         a TEXT NOT NULL,
+         b TEXT NOT NULL,
+         PRIMARY KEY (a, b),
+         CHECK (a < b)
+     );
+     CREATE INDEX tx_links_b ON tx_links(b);",
 ];
 
 const SCHEMA_VERSION: i32 = 1 + MIGRATIONS.len() as i32;
@@ -1235,6 +1244,7 @@ impl Db {
         // The other side of a transfer stays, unlinked.
         self.conn.execute("UPDATE transactions SET transfer_id = NULL WHERE transfer_id = ?1", params![tx_id])?;
         self.conn.execute("DELETE FROM tx_labels WHERE tx_id = ?1", params![tx_id])?;
+        crate::links::drop_links(&self.conn, tx_id)?;
         let n = self.conn.execute("DELETE FROM transactions WHERE id = ?1", params![tx_id])?;
         ensure!(n == 1, "transaction {tx_id} not found");
         Ok(self.conn.execute("DELETE FROM attachments WHERE tx_id = ?1", params![tx_id])?)
@@ -1474,7 +1484,7 @@ mod tests {
         let mut db = Db::open_in_memory().unwrap();
         db.conn
             .execute_batch(
-                "DROP TABLE attachments; DROP TABLE files;
+                "DROP TABLE attachments; DROP TABLE files; DROP TABLE tx_links;
                  CREATE TABLE attachments (id INTEGER PRIMARY KEY, tx_id TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL,
                      bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, added TEXT NOT NULL, UNIQUE (tx_id, sha256));
                  INSERT INTO attachments VALUES (4, 'a', 'aa/aa.pdf', 'bill.pdf', 10, 'aa', '2026-01-01T00:00:00-05:00');

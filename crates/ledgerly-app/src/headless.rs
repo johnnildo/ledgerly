@@ -246,6 +246,16 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(app.get_reg_search().is_empty() && state.borrow().register.model_len() > filtered, "the X did not clear the search");
     println!("06a search X: cleared, {} rows again", state.borrow().register.model_len());
 
+    // An amount finds its row, typed without the sign, the dollar or the commas.
+    let shown = app.get_rows().row_data(0).context("no first row")?.amount;
+    let typed: String = shown.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    app.set_reg_search(typed.as_str().into());
+    app.invoke_filter_changed(typed.as_str().into());
+    ensure!(app.get_rows().iter().any(|r| r.amount == shown), "searching {typed} did not find {shown}");
+    println!("06a2 search {typed}: {} rows | render {}", state.borrow().register.model_len(), ms(shot("06a2-search-amount.png")?));
+    app.set_reg_search("".into());
+    app.invoke_filter_changed("".into());
+
     // Importing a bank file: an unknown bank account asks which account it is, then the list of
     // what is new; the same file again has nothing to import; a broken file says so.
     let ofx_dir = work.join("ofx");
@@ -736,6 +746,38 @@ pub fn run(dir: &Path) -> Result<()> {
     ensure!(!app.get_del_open() && state.borrow().register.transactions().count() == count - 2, "two rows should be gone: {}", app.get_notice());
     ensure!(gone_ids.iter().all(|id| !state.borrow().register.by_id().contains_key(id.as_str())), "the picked rows should be the ones gone");
     println!("   {}", app.get_notice());
+
+    // Links: two rows picked and linked from the menu, a third from the dialog's search, a jump
+    // to a linked one, and a link taken off.
+    let links = app.global::<crate::LinksUi>();
+    let three = plain(3, &|t| t.amount_cents != 0);
+    ensure!(three.len() == 3, "no three plain rows to link");
+    let trio: Vec<Tx> = three.iter().filter_map(|&i| reg(i)).collect();
+    app.invoke_marks_clear();
+    app.invoke_row_clicked(three[0] as i32, false, false);
+    app.invoke_row_clicked(three[1] as i32, true, false);
+    links.invoke_link_marked();
+    let chained = |i: usize| app.get_rows().row_data(three[i]).map_or(-1, |r| r.linked);
+    ensure!(chained(0) == 1 && chained(1) == 1 && chained(2) == 0, "the two picked rows are linked: {}", app.get_notice());
+    app.invoke_marks_clear();
+    links.invoke_start(three[0] as i32);
+    ensure!(links.get_open() && links.get_linked().iter().map(|r| r.tx_id.to_string()).eq([trio[1].id.clone()]), "the dialog lists the linked row");
+    ensure!(!links.get_found().iter().any(|r| r.tx_id == trio[0].id.as_str() || r.tx_id == trio[1].id.as_str()), "neither the row itself nor a linked one is offered");
+    let amount: String = crate::register::money(trio[2].amount_cents).chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    links.set_filter(format!("{} {amount}", trio[2].date).as_str().into());
+    links.invoke_filter_changed();
+    ensure!(links.get_found().iter().any(|r| r.tx_id == trio[2].id.as_str()), "the search by date and amount finds the third row");
+    links.invoke_link(trio[2].id.as_str().into());
+    let sum = crate::register::money(trio.iter().map(|t| t.amount_cents).sum());
+    ensure!(links.get_linked().row_count() == 2 && links.get_total().ends_with(sum.as_str()), "both linked, with their total: {}", links.get_total());
+    links.set_filter("".into());
+    links.invoke_filter_changed();
+    println!("38b links: {} | {} | render {}", links.get_title(), links.get_total(), ms(shot("38b-links.png")?));
+    links.invoke_unlink(trio[1].id.as_str().into());
+    ensure!(links.get_linked().row_count() == 1 && chained(1) == 0, "the link is off both rows");
+    links.invoke_jump(trio[2].id.as_str().into());
+    ensure!(!links.get_open() && reg(app.get_selected().max(0) as usize).is_some_and(|t| t.id == trio[2].id), "the jump goes to the linked row");
+    println!("   jumped to it | render {}", ms(shot("38c-linked-row.png")?));
 
     // Labels: put on picked rows from the picker (a new name creates one), shown as pills,
     // searched, filtered on, reported with the labels inside others, left out of the budget,

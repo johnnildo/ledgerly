@@ -70,6 +70,7 @@ pub struct AppState {
     /// The Split dialog's lines.
     pub parts: crate::parts_ui::PartsEdit,
     pub labels: crate::labels_ui::LabelsState,
+    pub links: crate::links_ui::LinksState,
 }
 
 /// One line of the bill editor's shared categories.
@@ -125,6 +126,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
         account_merge: None,
         parts: Default::default(),
         labels: Default::default(),
+        links: Default::default(),
     }));
     let app = AppWindow::new()?;
     {
@@ -165,6 +167,7 @@ pub fn build(db_path: &Path, attachments_dir: &Path) -> anyhow::Result<(AppWindo
     wire_parts(&app, &state);
     wire_link(&app, &state);
     crate::labels_ui::wire(&app, &state);
+    crate::links_ui::wire(&app, &state);
     crate::splitwise_ui::push_ready(&app, &state.borrow());
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_zoom(move |step| {
@@ -3312,8 +3315,9 @@ pub fn reselect(app: &AppWindow, st: &AppState, tx_id: &str) {
 }
 
 /// Selects `tx_id` and scrolls the register to it, widening the view if the filter hides it.
-fn show_transaction(app: &AppWindow, st: &mut AppState, tx_id: &str) {
+pub(crate) fn show_transaction(app: &AppWindow, st: &mut AppState, tx_id: &str) {
     if st.register.visible_index_of(tx_id).is_none() {
+        crate::labels_ui::filter_register(app, st, None);
         st.register.accounts = None;
         st.register.uncategorised_only = false;
         app.set_reg_search("".into());

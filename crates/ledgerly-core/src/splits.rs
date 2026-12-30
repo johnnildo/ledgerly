@@ -29,7 +29,7 @@ fn valid_date(date: &str) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the parts of `tx_id`, if it is split. Files attached to a part move to the whole.
+/// Deletes the parts of `tx_id`, if it is split. A part's files and links move to the whole.
 pub(crate) fn drop_parts(conn: &Connection, tx_id: &str) -> Result<usize> {
     conn.execute(
         "INSERT OR IGNORE INTO attachments (tx_id, file_id, added)
@@ -38,6 +38,7 @@ pub(crate) fn drop_parts(conn: &Connection, tx_id: &str) -> Result<usize> {
     )?;
     conn.execute("DELETE FROM attachments WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)", params![tx_id])?;
     conn.execute("DELETE FROM tx_labels WHERE tx_id IN (SELECT id FROM transactions WHERE split_of = ?1)", params![tx_id])?;
+    crate::links::links_to_whole(conn, tx_id)?;
     Ok(conn.execute("DELETE FROM transactions WHERE split_of = ?1", params![tx_id])?)
 }
 

@@ -58,8 +58,14 @@ struct Entry {
 /// Categories offered in the picker: active only, sorted by name, with their ids.
 type Active = [(String, i64)];
 
-/// A transfer's other side: (its id, its account).
-type Links = HashMap<String, (String, String)>;
+/// Links between transactions, by transaction id.
+#[derive(Default)]
+struct Links {
+    /// A transfer's other side: (its id, its account).
+    transfers: HashMap<String, (String, String)>,
+    /// Linked by hand.
+    by_hand: HashMap<String, Vec<String>>,
+}
 
 /// Labels: their names by id, and the ones each transaction carries itself.
 #[derive(Default)]
@@ -73,6 +79,12 @@ struct Labels {
 struct Splits {
     parent: HashMap<String, String>,
     size: HashMap<String, usize>,
+}
+
+/// An amount as someone may type it in the search: as shown, and plain with an ordinary minus.
+fn amount_words(cents: i64) -> String {
+    let (sign, abs) = (if cents < 0 { "-" } else { "" }, cents.unsigned_abs());
+    format!("{}\u{1f}{sign}{}.{:02}", money(cents), abs / 100, abs % 100)
 }
 
 impl Entry {
@@ -108,14 +120,15 @@ impl Entry {
             amount: money(tx.amount_cents).into(),
             positive: tx.amount_cents > 0,
             attachments: counts.get(&tx.id).copied().unwrap_or(0) as i32,
-            transfer_to: links.get(&tx.id).map(|(_, a)| a.as_str()).unwrap_or("").into(),
+            transfer_to: links.transfers.get(&tx.id).map(|(_, a)| a.as_str()).unwrap_or("").into(),
+            linked: links.by_hand.get(&tx.id).map_or(0, Vec::len) as i32,
             split: parts > 0,
             origin: if tx.source == ledgerly_core::transfers::MANUAL { 1 } else if tx.edited { 2 } else { 0 },
             marked: false,
             labels: slint::ModelRc::new(VecModel::from(names.iter().map(slint::SharedString::from).collect::<Vec<_>>())),
             label_ids: slint::ModelRc::new(VecModel::from(named.iter().map(|(id, _)| *id as i32).collect::<Vec<_>>())),
         };
-        let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account, names.join("\u{1f}")).to_lowercase();
+        let haystack = format!("{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", tx.payee, tx.memo, tx.category, tx.account, names.join("\u{1f}"), amount_words(tx.amount_cents)).to_lowercase();
         Self { tx, row, haystack, label_ids: ids }
     }
 }
@@ -133,7 +146,6 @@ pub struct Register {
     colours: HashMap<String, i32>,
     /// Attachments per transaction id.
     counts: HashMap<String, i64>,
-    /// Linked transfers: id -> the other side's (id, account).
     links: Links,
     splits: Splits,
     labels: Labels,
@@ -159,7 +171,7 @@ impl Register {
             active: Vec::new(),
             colours: HashMap::new(),
             counts: HashMap::new(),
-            links: HashMap::new(),
+            links: Links::default(),
             splits: Splits::default(),
             labels: Labels::default(),
             entries: Vec::new(),
@@ -183,7 +195,7 @@ impl Register {
         let txs = db.all_transactions()?;
         let colours = account_colours(&txs);
         self.counts = db.attachment_counts()?;
-        self.links = db.transfer_links()?;
+        self.links = Links { transfers: db.transfer_links()?, by_hand: db.tx_links()? };
         let parent = db.split_links()?;
         let mut size = HashMap::new();
         for p in parent.values() {
@@ -296,7 +308,12 @@ impl Register {
 
     /// A transfer's other side: (its id, its account).
     pub fn link_of(&self, tx_id: &str) -> Option<&(String, String)> {
-        self.links.get(tx_id)
+        self.links.transfers.get(tx_id)
+    }
+
+    /// The transactions linked to this one by hand.
+    pub fn linked(&self, tx_id: &str) -> &[String] {
+        self.links.by_hand.get(tx_id).map_or(&[], Vec::as_slice)
     }
 
     /// The transaction a split part belongs to.
@@ -465,6 +482,16 @@ pub fn format_count(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_finds_an_amount_however_it_is_typed() {
+        let words = amount_words(-123_456);
+        for typed in ["1234", "1234.56", "-1234.56", "1,234.56", "$1,234"] {
+            assert!(words.contains(typed), "{typed} not in {words}");
+        }
+        assert!(amount_words(11_600).contains("116.00") && !amount_words(11_600).contains('-'));
+        assert!(amount_words(-5).contains("-0.05"));
+    }
 
     #[test]
     fn money_is_signed_with_a_real_minus() {

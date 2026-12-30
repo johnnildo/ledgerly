@@ -13,9 +13,10 @@ import { FormDialog } from "form-dialog.slint";
 import { SettingsPage, SettingsUi, SplitUi, SplitDialog, GroupRow, SyncUi } from "settings-page.slint";
 import { ReportsPage, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow } from "reports-page.slint";
 import { BalanceMenu } from "balance-menu.slint";
+import { LinksUi, LinksDialog } from "links.slint";
 import { LabelsUi, LabelPick, LabelLine, LabelPart, LabelPill, LabelsPicker } from "labels.slint";
 
-export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow, ExpectedMonth, TipUi, LabelsUi, LabelPick, LabelLine, LabelPart }
+export { Theme, ReportsUi, NwPoint, Tick, NwMonthRow, NwAccountRow, SettingsUi, SplitUi, SyncUi, GroupRow, ImportUi, ImportLine, CashflowUi, FlowRow, SharedRow, BudgetUi, BillsUi, BudgetRow, MonthCell, YearBlock, YearRow, YearCell, Stat, Suggestion, DetailLine, BillRow, ExpectedMonth, TipUi, LabelsUi, LabelPick, LabelLine, LabelPart, LinksUi }
 
 export struct TxRow {
     date: string,
@@ -34,6 +35,8 @@ export struct TxRow {
     positive: bool,
     // A linked transfer: the other side's account.
     transfer-to: string,
+    // How many transactions are linked to it by hand.
+    linked: int,
     // Split into parts: clicking the category opens the split.
     split: bool,
     // 1: added in Ledgerly, not seen at the bank yet; 2: changed by hand after it came in.
@@ -786,7 +789,7 @@ export component AppWindow inherits Window {
                                 reg-search-box := InputField {
                                     horizontal-stretch: 1;
                                     icon: Icons.search;
-                                    placeholder: "Search payee, memo, category or account";
+                                    placeholder: "Search payee, memo, category, account or amount";
                                     text <=> root.reg-search;
                                     edited(text) => { root.filter-changed(text); }
                                     // Down moves into the list, on the selected row or the first.
@@ -887,7 +890,7 @@ export component AppWindow inherits Window {
                               vertical-stretch: 1;
                               // The category list was opened from here: focus comes back when it closes.
                               property <bool> refocus;
-                              property <bool> picker-shown: root.picker-open || LabelsUi.pick-open;
+                              property <bool> picker-shown: root.picker-open || LabelsUi.pick-open || LinksUi.open;
                               // The moving end of a Shift range; the selected row is where it started.
                               property <int> cursor: -1;
                               changed picker-shown => {
@@ -1063,6 +1066,27 @@ export component AppWindow inherits Window {
                                                         color: origin-hover ? Theme.text : Theme.text-faint;
                                                         width: row.origin != 0 ? 13px : 0px;
                                                         height: 13px;
+                                                    }
+                                                }
+                                                // Linked by hand: a click shows the links.
+                                                if row.linked > 0: Rectangle {
+                                                    width: chain.preferred-width;
+                                                    chain-touch := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            reg-keys.cursor = i;
+                                                            root.row-clicked(i, false, false);
+                                                            reg-keys.refocus = true;
+                                                            LinksUi.start(i);
+                                                        }
+                                                    }
+                                                    chain := HorizontalLayout {
+                                                        spacing: 3px;
+                                                        VerticalLayout {
+                                                            alignment: center;
+                                                            Icon { data: Icons.link; width: 13px; height: 13px; color: chain-touch.has-hover ? Theme.accent-hover : Theme.accent; }
+                                                        }
+                                                        Text { text: row.linked; font-size: Theme.font-xs; font-weight: 650; color: Theme.accent; vertical-alignment: center; }
                                                     }
                                                 }
                                                 Rectangle { horizontal-stretch: 1; }
@@ -2074,6 +2098,11 @@ export component AppWindow inherits Window {
         }
     }
 
+    if LinksUi.open: LinksDialog {
+        width: 100%;
+        height: 100%;
+    }
+
     if LabelsUi.dialog-open: FormDialog {
         title: "Edit label";
         subtitle: "Renaming keeps it on its transactions.";
@@ -2151,6 +2180,20 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text { x: 10px; text: "Labels…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    // Each with every other, so only for a few.
+                    if root.mark-count <= 10: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: many-link.has-hover ? Theme.hover : transparent;
+                        many-link := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                LinksUi.link-marked();
+                            }
+                        }
+                        Text { x: 10px; text: "Link these " + root.mark-count + " together"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
                     if root.splitwise-ready: Rectangle {
                         height: 32px;
@@ -2234,6 +2277,20 @@ export component AppWindow inherits Window {
                             }
                         }
                         Text { x: 10px; text: "Split with Splitwise…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: link-item.has-hover ? Theme.hover : transparent;
+                        link-item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.ctx-open = false;
+                                reg-keys.refocus = true;
+                                LinksUi.start(root.selected);
+                            }
+                        }
+                        Text { x: 10px; text: "Linked transactions…"; font-size: Theme.font-md; color: Theme.text; vertical-alignment: center; height: parent.height; }
                     }
                     Rectangle {
                         height: 32px;

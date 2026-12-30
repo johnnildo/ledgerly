@@ -20,7 +20,7 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
 
 ## What it does
 
-- **Register**: every transaction from every account, searchable, with categories picked as you
+- **Register**: every transaction from every account, searchable (amounts too), with categories picked as you
   type, attachments (receipts, PDFs, screenshots pasted with Ctrl+V), editing and deleting.
 - **Transfers**: the two sides of a transfer between your accounts are linked; pick the account,
   and Ledgerly finds the matching row there or creates it. Click to jump to the other side.
@@ -37,6 +37,8 @@ The screenshots show a made-up household (`ledgerly-app --demo-shots <folder>` m
   all carry another sits inside it. Put on by hand (pick rows, press L), shown on the Register,
   totalled on Reports → Labels, and can be left out of the budget so years compare without
   one-off events.
+- **Links**: tie transactions that belong together (a refund to what it paid back) from a
+  right-click, see what they add up to and jump between them.
 - **Imports**: OFX/QFX bank files (double-click one to import it; rows you typed by hand are
   matched instead of duplicated), Splitwise groups as accounts (split a transaction with a
   group from a right-click), YNAB 4 budgets and spreadsheet CSV exports.
